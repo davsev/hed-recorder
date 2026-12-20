@@ -1,0 +1,1025 @@
+//! The window: meetings on the left, the open meeting on the right.
+
+use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use egui::{Color32, RichText};
+
+use crate::audio::{self, DeviceInfo};
+use crate::bus::{AppEvent, Bus, DictationState};
+use crate::dictation;
+use crate::llm::{self, LlmConfig};
+use crate::models;
+use crate::session::{self, Session};
+use crate::settings::{Settings, SystemAudio};
+use crate::store::{self, Meeting, Speaker};
+use crate::transcribe::{ModelChoice, Transcriber};
+
+#[derive(PartialEq)]
+enum View {
+    Home,
+    Meeting(String),
+    Settings,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Tab {
+    Notes,
+    Transcript,
+    Ask,
+}
+
+const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x9e, 0x6e);
+const RED: Color32 = Color32::from_rgb(0xd6, 0x45, 0x45);
+const ME: Color32 = Color32::from_rgb(0x4a, 0x8f, 0xd9);
+const THEM: Color32 = Color32::from_rgb(0xc0, 0x84, 0x2c);
+
+const LANGUAGES: &[(&str, &str)] = &[
+    ("auto", "Detect automatically"),
+    ("en", "English"),
+    ("es", "Spanish"),
+    ("pt", "Portuguese"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("it", "Italian"),
+    ("nl", "Dutch"),
+    ("he", "Hebrew"),
+    ("ja", "Japanese"),
+    ("zh", "Chinese"),
+];
+
+pub struct HedApp {
+    settings: Settings,
+    shared_settings: Arc<Mutex<Settings>>,
+    bus: Bus,
+    rx: Receiver<AppEvent>,
+    transcriber: Transcriber,
+    meetings: Vec<Meeting>,
+    dirty: HashSet<String>,
+    last_save: Instant,
+    session: Option<Session>,
+    view: View,
+    tab: Tab,
+    status: String,
+    error: Option<String>,
+    writing_notes: HashSet<String>,
+    asking: HashSet<String>,
+    question: String,
+    download: Option<(String, u64, Option<u64>)>,
+    inputs: Vec<DeviceInfo>,
+    outputs: Vec<DeviceInfo>,
+    dictation_state: DictationState,
+    dictation_history: Vec<String>,
+    dictation_note: Option<String>,
+    _hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
+    confirm_delete: Option<String>,
+    show_my_notes: bool,
+    edit_notes: bool,
+}
+
+impl HedApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let settings = Settings::load();
+        let (tx, rx) = channel();
+        let bus = Bus::new(tx, cc.egui_ctx.clone());
+        let transcriber = Transcriber::start(model_choice(&settings), bus.clone());
+        let shared_settings = Arc::new(Mutex::new(settings.clone()));
+        let (hotkeys, dictation_note) =
+            match dictation::start(shared_settings.clone(), transcriber.clone(), bus.clone()) {
+                Ok(m) => (Some(m), None),
+                Err(e) => (None, Some(e)),
+            };
+        let meetings = store::list(&settings.meetings_dir());
+        let mut style = (*cc.egui_ctx.global_style()).clone();
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        cc.egui_ctx.set_global_style(style);
+        let first_run = !models::is_downloaded(&settings.whisper_model);
+        Self {
+            view: if first_run {
+                View::Settings
+            } else {
+                View::Home
+            },
+            status: if first_run {
+                "Welcome! Download a speech model below to get started.".into()
+            } else {
+                String::new()
+            },
+            settings,
+            shared_settings,
+            bus,
+            rx,
+            transcriber,
+            meetings,
+            dirty: HashSet::new(),
+            last_save: Instant::now(),
+            session: None,
+            tab: Tab::Notes,
+            error: None,
+            writing_notes: HashSet::new(),
+            asking: HashSet::new(),
+            question: String::new(),
+            download: None,
+            inputs: audio::input_devices(),
+            outputs: audio::output_devices(),
+            dictation_state: DictationState::Idle,
+            dictation_history: Vec::new(),
+            dictation_note,
+            _hotkeys: hotkeys,
+            confirm_delete: None,
+            show_my_notes: false,
+            edit_notes: false,
+        }
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.settings.meetings_dir()
+    }
+
+    fn meeting_mut(&mut self, id: &str) -> Option<&mut Meeting> {
+        self.meetings.iter_mut().find(|m| m.id == id)
+    }
+
+    fn meeting(&self, id: &str) -> Option<&Meeting> {
+        self.meetings.iter().find(|m| m.id == id)
+    }
+
+    fn apply_settings(&mut self) {
+        if let Err(e) = self.settings.save() {
+            self.error = Some(format!("Couldn't save settings: {e}"));
+        }
+        if let Ok(mut s) = self.shared_settings.lock() {
+            *s = self.settings.clone();
+        }
+        self.transcriber.set_choice(model_choice(&self.settings));
+    }
+
+    fn handle_events(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                AppEvent::Segment {
+                    meeting_id,
+                    segment,
+                } => {
+                    if let Some(m) = self.meeting_mut(&meeting_id) {
+                        m.add_segment(segment);
+                        self.dirty.insert(meeting_id);
+                    }
+                }
+                AppEvent::Status(s) => self.status = s,
+                AppEvent::Error(e) => self.error = Some(e),
+                AppEvent::ModelProgress { name, done, total } => {
+                    self.download = Some((name, done, total))
+                }
+                AppEvent::ModelReady(name) => {
+                    self.download = None;
+                    self.status = format!("The {name} speech model is ready.");
+                    self.transcriber.set_choice(model_choice(&self.settings));
+                }
+                AppEvent::Enhanced { meeting_id, text } => {
+                    self.writing_notes.remove(&meeting_id);
+                    if let Some(m) = self.meeting_mut(&meeting_id) {
+                        m.enhanced = Some(text);
+                        self.dirty.insert(meeting_id);
+                    }
+                    self.status = "Notes written.".into();
+                }
+                AppEvent::Answer {
+                    meeting_id,
+                    question,
+                    text,
+                } => {
+                    self.asking.remove(&meeting_id);
+                    if let Some(m) = self.meeting_mut(&meeting_id) {
+                        m.qa.push((question, text));
+                        self.dirty.insert(meeting_id);
+                    }
+                }
+                AppEvent::Dictation(state) => {
+                    if let DictationState::Pasted(text) = &state {
+                        self.dictation_history.insert(0, text.clone());
+                        self.dictation_history.truncate(20);
+                    }
+                    if let DictationState::Failed(e) = &state {
+                        self.error = Some(format!("Dictation: {e}"));
+                    }
+                    self.dictation_state = state;
+                }
+            }
+        }
+    }
+
+    fn save_dirty(&mut self, force: bool) {
+        if self.dirty.is_empty() || (!force && self.last_save.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        let root = self.root();
+        for id in std::mem::take(&mut self.dirty) {
+            if let Some(m) = self.meeting(&id)
+                && let Err(e) = m.save(&root)
+            {
+                self.error = Some(format!("Couldn't save {}: {e}", m.title));
+            }
+        }
+        self.last_save = Instant::now();
+    }
+
+    fn start_meeting(&mut self) {
+        if self.session.is_some() {
+            return;
+        }
+        let meeting = Meeting::new();
+        let id = meeting.id.clone();
+        let dir = meeting.dir(&self.root());
+        if !models::is_downloaded(&self.settings.whisper_model) {
+            self.error = Some(
+                "The speech model isn't downloaded yet, so there will be no live transcript. \
+                 The audio is still saved; download the model in Settings and press \"Transcribe again\"."
+                    .into(),
+            );
+        }
+        match Session::start(&self.settings, id.clone(), dir, self.transcriber.clone()) {
+            Ok((session, warning)) => {
+                if let Some(w) = warning {
+                    self.error = Some(w);
+                }
+                self.status = match &session.system_name {
+                    Some(s) => format!("Recording {} and {}", session.mic_name, s),
+                    None => format!("Recording {}", session.mic_name),
+                };
+                self.session = Some(session);
+                self.meetings.insert(0, meeting);
+                self.dirty.insert(id.clone());
+                self.save_dirty(true);
+                self.view = View::Meeting(id);
+                self.tab = Tab::Notes;
+            }
+            Err(e) => self.error = Some(format!("Couldn't start recording: {e:#}")),
+        }
+    }
+
+    fn stop_meeting(&mut self) {
+        if let Some(session) = self.session.take() {
+            let id = session.meeting_id.clone();
+            let secs = session.elapsed().as_secs();
+            session.stop();
+            if let Some(m) = self.meeting_mut(&id) {
+                m.duration_secs = secs;
+            }
+            self.dirty.insert(id);
+            self.save_dirty(true);
+            self.status = "Recording stopped. Finishing the transcript…".into();
+        }
+    }
+
+    fn write_notes(&mut self, id: &str) {
+        let Some(m) = self.meeting(id).cloned() else {
+            return;
+        };
+        self.writing_notes.insert(id.to_string());
+        let cfg = LlmConfig::from(&self.settings);
+        let bus = self.bus.clone();
+        std::thread::spawn(move || match llm::enhance(&cfg, &m) {
+            Ok(text) => bus.send(AppEvent::Enhanced {
+                meeting_id: m.id.clone(),
+                text,
+            }),
+            Err(e) => {
+                bus.send(AppEvent::Error(format!("Writing notes failed: {e:#}")));
+                bus.send(AppEvent::Enhanced {
+                    meeting_id: m.id.clone(),
+                    text: m.enhanced.clone().unwrap_or_default(),
+                });
+            }
+        });
+    }
+
+    fn ask(&mut self, id: &str) {
+        let question = self.question.trim().to_string();
+        if question.is_empty() {
+            return;
+        }
+        let Some(m) = self.meeting(id).cloned() else {
+            return;
+        };
+        self.question.clear();
+        self.asking.insert(id.to_string());
+        let cfg = LlmConfig::from(&self.settings);
+        let bus = self.bus.clone();
+        std::thread::spawn(move || {
+            let text = llm::answer(&cfg, &m, &question).unwrap_or_else(|e| format!("⚠ {e:#}"));
+            bus.send(AppEvent::Answer {
+                meeting_id: m.id.clone(),
+                question,
+                text,
+            });
+        });
+    }
+
+    fn retranscribe(&mut self, id: &str) {
+        let root = self.root();
+        if let Some(m) = self.meeting_mut(id) {
+            let dir = m.dir(&root);
+            let old = std::mem::take(&mut m.transcript);
+            match session::retranscribe(&dir, id, &self.transcriber) {
+                Ok(n) => self.status = format!("Transcribing {n} pieces of audio…"),
+                Err(e) => {
+                    if let Some(m) = self.meeting_mut(id) {
+                        m.transcript = old;
+                    }
+                    self.error = Some(format!("{e:#}"));
+                }
+            }
+            self.dirty.insert(id.to_string());
+        }
+    }
+
+    fn delete(&mut self, id: &str) {
+        let dir = self.root().join(id);
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            self.error = Some(format!("Couldn't delete the meeting: {e}"));
+            return;
+        }
+        self.meetings.retain(|m| m.id != id);
+        self.dirty.remove(id);
+        self.view = View::Home;
+    }
+
+    // ---------- drawing ----------
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        ui.heading(RichText::new("Hed").strong());
+        ui.label(
+            RichText::new("Free meeting notes, on your computer")
+                .small()
+                .weak(),
+        );
+        ui.add_space(4.0);
+        if let Some(s) = &self.session {
+            let elapsed = s.elapsed().as_secs();
+            let label = format!("⏹  Stop  {:02}:{:02}", elapsed / 60, elapsed % 60);
+            if ui
+                .add_sized(
+                    [ui.available_width(), 36.0],
+                    egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(RED),
+                )
+                .clicked()
+            {
+                self.stop_meeting();
+            }
+        } else if ui
+            .add_sized(
+                [ui.available_width(), 36.0],
+                egui::Button::new(RichText::new("⏺  New meeting").color(Color32::WHITE))
+                    .fill(ACCENT),
+            )
+            .on_hover_text("Start recording and taking notes")
+            .clicked()
+        {
+            self.start_meeting();
+        }
+        self.dictation_badge(ui);
+        ui.separator();
+        let mut open: Option<String> = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .max_height(ui.available_height() - 44.0)
+            .show(ui, |ui| {
+                if self.meetings.is_empty() {
+                    ui.label(RichText::new("No meetings yet.").weak());
+                }
+                let mut last_day = String::new();
+                for m in &self.meetings {
+                    let day = m.created.format("%A, %b %-d").to_string();
+                    if day != last_day {
+                        ui.label(RichText::new(&day).small().weak());
+                        last_day = day;
+                    }
+                    let selected = self.view == View::Meeting(m.id.clone());
+                    let recording = self.session.as_ref().is_some_and(|s| s.meeting_id == m.id);
+                    let title = if recording {
+                        format!("⏺ {}", m.title)
+                    } else {
+                        m.title.clone()
+                    };
+                    let text = RichText::new(title).color(if recording {
+                        RED
+                    } else {
+                        ui.visuals().text_color()
+                    });
+                    let r = ui
+                        .with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                            ui.selectable_label(selected, text)
+                        })
+                        .inner;
+                    if r.clicked() {
+                        open = Some(m.id.clone());
+                    }
+                }
+            });
+        if let Some(id) = open {
+            self.view = View::Meeting(id);
+            self.question.clear();
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::selectable(
+                self.view == View::Settings,
+                "⚙  Settings",
+            ))
+            .clicked()
+        {
+            self.view = View::Settings;
+            self.inputs = audio::input_devices();
+            self.outputs = audio::output_devices();
+        }
+    }
+
+    fn dictation_badge(&self, ui: &mut egui::Ui) {
+        if !self.settings.dictation_enabled {
+            return;
+        }
+        let (text, color) = match &self.dictation_state {
+            DictationState::Listening => ("⏺ Listening… let go to paste".to_string(), RED),
+            DictationState::Transcribing => ("… Writing it out".to_string(), THEM),
+            _ if self.dictation_note.is_some() => (
+                "Dictation unavailable".to_string(),
+                ui.visuals().weak_text_color(),
+            ),
+            _ => (
+                format!("Dictate anywhere: hold {}", dictation::SHORTCUT),
+                ui.visuals().weak_text_color(),
+            ),
+        };
+        ui.label(RichText::new(text).small().color(color));
+    }
+
+    fn home(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(60.0);
+        ui.vertical_centered(|ui| {
+            ui.heading(RichText::new("Your meetings, written down for you").size(26.0));
+            ui.add_space(8.0);
+            ui.label("Press New meeting when a call starts. Type a few notes if you like.");
+            ui.label("Hed transcribes on your computer and turns it all into clear notes.");
+            ui.add_space(16.0);
+            if self.session.is_none()
+                && ui
+                    .add_sized(
+                        [220.0, 44.0],
+                        egui::Button::new(
+                            RichText::new("⏺  New meeting")
+                                .size(17.0)
+                                .color(Color32::WHITE),
+                        )
+                        .fill(ACCENT),
+                    )
+                    .clicked()
+            {
+                self.start_meeting();
+            }
+            ui.add_space(24.0);
+            ui.label(
+                RichText::new(format!(
+                    "Dictation: hold {} in any app, speak, and let go. Tap it once for hands-free.",
+                    dictation::SHORTCUT
+                ))
+                .weak(),
+            );
+            if let Some(note) = &self.dictation_note {
+                ui.label(RichText::new(note).small().color(RED));
+            }
+            if !self.dictation_history.is_empty() {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Recently dictated").strong());
+                for t in self.dictation_history.iter().take(5) {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Copy").clicked() {
+                            ui.ctx().copy_text(t.clone());
+                        }
+                        ui.label(t);
+                    });
+                }
+            }
+        });
+    }
+
+    fn meeting_view(&mut self, ui: &mut egui::Ui, id: String) {
+        let root = self.root();
+        let recording = self.session.as_ref().is_some_and(|s| s.meeting_id == id);
+        let pending = self.transcriber.pending();
+        let writing = self.writing_notes.contains(&id);
+        let Some(idx) = self.meetings.iter().position(|m| m.id == id) else {
+            self.view = View::Home;
+            return;
+        };
+        let mut changed = false;
+        let mut action: Option<&'static str> = None;
+        {
+            let m = &mut self.meetings[idx];
+            let title = egui::TextEdit::singleline(&mut m.title)
+                .font(egui::TextStyle::Heading)
+                .frame(egui::Frame::NONE)
+                .desired_width(f32::INFINITY);
+            changed |= ui.add(title).changed();
+            ui.label(
+                RichText::new(format!(
+                    "{} · {}",
+                    m.created.format("%A %B %-d, %Y %H:%M"),
+                    if recording {
+                        "recording".to_string()
+                    } else {
+                        format!("{} min", m.duration_secs.div_ceil(60))
+                    }
+                ))
+                .weak(),
+            );
+        }
+        if let Some(s) = &self.session
+            && recording
+        {
+            let (mic, sys) = s.levels();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("⏺").color(RED));
+                level_bar(ui, "You", mic, ME);
+                match sys {
+                    Some(l) => level_bar(ui, "Others", l, THEM),
+                    None => {
+                        ui.label(
+                            RichText::new("Others: not recorded (see Settings > Computer audio)")
+                                .small()
+                                .weak(),
+                        );
+                    }
+                }
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            if recording
+                && ui
+                    .button(RichText::new("⏹ Stop recording").color(RED))
+                    .clicked()
+            {
+                action = Some("stop");
+            }
+            let can_write = !recording && !writing;
+            let label = if writing {
+                "✨ Writing notes…"
+            } else if self.meetings[idx].enhanced.is_some() {
+                "✨ Rewrite notes with AI"
+            } else {
+                "✨ Write notes with AI"
+            };
+            if ui
+                .add_enabled(can_write, egui::Button::new(label))
+                .on_hover_text(format!(
+                    "Uses {} at {}",
+                    self.settings.llm_model, self.settings.llm_base_url
+                ))
+                .clicked()
+            {
+                action = Some("write");
+            }
+            if writing {
+                ui.spinner();
+            }
+            if ui.button("Copy as Markdown").clicked() {
+                ui.ctx().copy_text(self.meetings[idx].to_markdown());
+                self.status = "Copied the notes as Markdown.".into();
+            }
+            if ui.button("Open folder").clicked() {
+                open_path(&self.meetings[idx].dir(&root));
+            }
+            if !recording
+                && ui
+                    .button("Transcribe again")
+                    .on_hover_text("Run the saved audio through the speech model again")
+                    .clicked()
+            {
+                action = Some("retranscribe");
+            }
+            if !recording {
+                if self.confirm_delete.as_deref() == Some(id.as_str()) {
+                    if ui
+                        .button(RichText::new("Really delete?").color(RED))
+                        .clicked()
+                    {
+                        action = Some("delete");
+                    }
+                    if ui.button("Keep").clicked() {
+                        self.confirm_delete = None;
+                    }
+                } else if ui.button("Delete").clicked() {
+                    self.confirm_delete = Some(id.clone());
+                }
+            }
+            if pending > 0 {
+                ui.spinner();
+                ui.label(
+                    RichText::new(format!("{pending} piece(s) of audio left to transcribe"))
+                        .small()
+                        .weak(),
+                );
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.tab, Tab::Notes, "Notes");
+            let n = self.meetings[idx].transcript.len();
+            ui.selectable_value(&mut self.tab, Tab::Transcript, format!("Transcript ({n})"));
+            ui.selectable_value(&mut self.tab, Tab::Ask, "Ask");
+        });
+        ui.separator();
+        match self.tab {
+            Tab::Notes => changed |= self.notes_tab(ui, idx, recording),
+            Tab::Transcript => transcript_tab(ui, &self.meetings[idx]),
+            Tab::Ask => {
+                if self.ask_tab(ui, idx) {
+                    action = Some("ask");
+                }
+            }
+        }
+        if changed {
+            self.dirty.insert(id.clone());
+        }
+        match action {
+            Some("stop") => self.stop_meeting(),
+            Some("write") => self.write_notes(&id),
+            Some("retranscribe") => self.retranscribe(&id),
+            Some("delete") => self.delete(&id),
+            Some("ask") => self.ask(&id),
+            _ => {}
+        }
+    }
+
+    fn notes_tab(&mut self, ui: &mut egui::Ui, idx: usize, recording: bool) -> bool {
+        let mut changed = false;
+        let m = &mut self.meetings[idx];
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if let Some(enhanced) = m.enhanced.as_mut() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("AI notes").small().weak());
+                    let label = if self.edit_notes { "Done editing" } else { "Edit" };
+                    if ui.small_button(label).clicked() {
+                        self.edit_notes = !self.edit_notes;
+                    }
+                });
+                if self.edit_notes {
+                    changed |= ui
+                        .add(egui::TextEdit::multiline(enhanced).desired_width(f32::INFINITY).desired_rows(18))
+                        .changed();
+                } else {
+                    changed |= crate::markdown::show(ui, enhanced);
+                }
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.show_my_notes, "Show my own notes");
+                if !self.show_my_notes {
+                    return;
+                }
+            }
+            let hint = if recording {
+                "Type notes as you listen: a few words per point is enough. Hed fills in the rest from the transcript."
+            } else {
+                "Your notes"
+            };
+            changed |= ui
+                .add(egui::TextEdit::multiline(&mut m.notes).hint_text(hint).desired_width(f32::INFINITY).desired_rows(16))
+                .changed();
+        });
+        changed
+    }
+
+    /// Returns true when the person asked a question.
+    fn ask_tab(&mut self, ui: &mut egui::Ui, idx: usize) -> bool {
+        let m = &self.meetings[idx];
+        let busy = self.asking.contains(&m.id);
+        let mut asked = false;
+        ui.horizontal(|ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.question)
+                    .hint_text("Ask about this meeting: \"What did we decide about the budget?\"")
+                    .desired_width(ui.available_width() - 80.0),
+            );
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.add_enabled(!busy, egui::Button::new("Ask")).clicked() || enter) && !busy {
+                asked = true;
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (q, a) in m.qa.iter().rev() {
+                    ui.label(RichText::new(q).strong());
+                    ui.label(a);
+                    ui.separator();
+                }
+            });
+        asked
+    }
+
+    fn settings_view(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.heading("Settings");
+            ui.add_space(6.0);
+
+            section(ui, "Microphone", |ui| {
+                let current = self.settings.mic_device.clone();
+                let name = current
+                    .as_ref()
+                    .and_then(|id| self.inputs.iter().find(|d| &d.id == id).map(|d| d.name.clone()))
+                    .unwrap_or_else(|| "Default microphone".into());
+                egui::ComboBox::from_id_salt("mic").selected_text(name).width(380.0).show_ui(ui, |ui| {
+                    changed |= ui.selectable_value(&mut self.settings.mic_device, None, "Default microphone").changed();
+                    for d in &self.inputs {
+                        changed |= ui.selectable_value(&mut self.settings.mic_device, Some(d.id.clone()), &d.name).changed();
+                    }
+                });
+            });
+
+            section(ui, "Computer audio (the other people on the call)", |ui| {
+                let label = match &self.settings.system_audio {
+                    SystemAudio::Off => "Off: microphone only".to_string(),
+                    SystemAudio::DefaultOutput => "What my computer plays (default output)".to_string(),
+                    SystemAudio::Device(id) => self
+                        .outputs
+                        .iter()
+                        .chain(&self.inputs)
+                        .find(|d| &d.id == id)
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| id.clone()),
+                };
+                egui::ComboBox::from_id_salt("system").selected_text(label).width(380.0).show_ui(ui, |ui| {
+                    changed |= ui.selectable_value(&mut self.settings.system_audio, SystemAudio::Off, "Off: microphone only").changed();
+                    changed |= ui
+                        .selectable_value(&mut self.settings.system_audio, SystemAudio::DefaultOutput, "What my computer plays (default output)")
+                        .changed();
+                    ui.label(RichText::new("Outputs").small().weak());
+                    for d in &self.outputs {
+                        changed |= ui.selectable_value(&mut self.settings.system_audio, SystemAudio::Device(d.id.clone()), &d.name).changed();
+                    }
+                    ui.label(RichText::new("Inputs (monitor or loopback devices)").small().weak());
+                    for d in &self.inputs {
+                        changed |= ui
+                            .selectable_value(&mut self.settings.system_audio, SystemAudio::Device(d.id.clone()), format!("{} (input)", d.name))
+                            .changed();
+                    }
+                });
+                ui.label(RichText::new(SYSTEM_AUDIO_HELP).small().weak());
+                if ui.small_button("Refresh devices").clicked() {
+                    self.inputs = audio::input_devices();
+                    self.outputs = audio::output_devices();
+                }
+            });
+
+            section(ui, "Transcription (runs on this computer)", |ui| {
+                egui::ComboBox::from_id_salt("model")
+                    .selected_text(self.settings.whisper_model.clone())
+                    .width(380.0)
+                    .show_ui(ui, |ui| {
+                        for (name, size, about) in models::MODELS {
+                            let mark = if models::is_downloaded(name) { "✔ " } else { "" };
+                            changed |= ui
+                                .selectable_value(&mut self.settings.whisper_model, name.to_string(), format!("{mark}{name}  ({size}, {about})"))
+                                .changed();
+                        }
+                    });
+                let name = self.settings.whisper_model.clone();
+                if let Some((dl, done, total)) = &self.download {
+                    let frac = total.map(|t| *done as f32 / t.max(1) as f32).unwrap_or(0.0);
+                    ui.add(egui::ProgressBar::new(frac).text(format!("Downloading {dl}: {} MB", done / 1_000_000)));
+                } else if models::is_downloaded(&name) {
+                    ui.label(RichText::new(format!("✔ {name} is downloaded")).color(ACCENT));
+                } else if ui.button(format!("Download {name}")).clicked() {
+                    self.download = Some((name.clone(), 0, None));
+                    models::download(name, self.bus.clone());
+                }
+                let lang_label = LANGUAGES
+                    .iter()
+                    .find(|(c, _)| *c == self.settings.language)
+                    .map(|(_, l)| l.to_string())
+                    .unwrap_or_else(|| self.settings.language.clone());
+                ui.horizontal(|ui| {
+                    ui.label("Language");
+                    egui::ComboBox::from_id_salt("lang").selected_text(lang_label).show_ui(ui, |ui| {
+                        for (code, label) in LANGUAGES {
+                            changed |= ui.selectable_value(&mut self.settings.language, code.to_string(), *label).changed();
+                        }
+                    });
+                });
+                if self.settings.whisper_model.ends_with(".en") && self.settings.language != "en" && self.settings.language != "auto" {
+                    ui.label(RichText::new("English-only models can't transcribe other languages.").small().color(RED));
+                }
+            });
+
+            section(ui, "AI notes", |ui| {
+                ui.label(RichText::new(
+                    "Free and private by default: install Ollama (ollama.com), then run `ollama pull llama3.2`. \
+                     Any OpenAI-compatible server works too (LM Studio, llama.cpp, Groq, OpenAI…).",
+                ).small().weak());
+                ui.horizontal(|ui| {
+                    for (label, url, model) in [
+                        ("Ollama", "http://localhost:11434/v1", "llama3.2"),
+                        ("LM Studio", "http://localhost:1234/v1", "local-model"),
+                        ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+                        ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+                    ] {
+                        if ui.small_button(label).clicked() {
+                            self.settings.llm_base_url = url.into();
+                            self.settings.llm_model = model.into();
+                            changed = true;
+                        }
+                    }
+                });
+                egui::Grid::new("llm").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Server address");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut self.settings.llm_base_url).desired_width(320.0)).changed();
+                    ui.end_row();
+                    ui.label("Model");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut self.settings.llm_model).desired_width(320.0)).changed();
+                    ui.end_row();
+                    ui.label("API key (if needed)");
+                    changed |= ui
+                        .add(egui::TextEdit::singleline(&mut self.settings.llm_api_key).password(true).desired_width(320.0))
+                        .changed();
+                    ui.end_row();
+                });
+                if ui.button("Test connection").clicked() {
+                    let cfg = LlmConfig::from(&self.settings);
+                    let bus = self.bus.clone();
+                    self.status = "Testing the AI server…".into();
+                    std::thread::spawn(move || match llm::chat(&cfg, "Reply with the single word OK.", "Ping") {
+                        Ok(r) => bus.send(AppEvent::Status(format!("The AI server works: \"{}\"", r.chars().take(40).collect::<String>()))),
+                        Err(e) => bus.send(AppEvent::Error(format!("{e:#}"))),
+                    });
+                }
+            });
+
+            section(ui, "Dictation", |ui| {
+                changed |= ui
+                    .checkbox(&mut self.settings.dictation_enabled, format!("Hold {} in any app to dictate", dictation::SHORTCUT))
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut self.settings.dictation_ai_cleanup, "Tidy dictated text with AI (removes \"um\", fixes punctuation)")
+                    .changed();
+                ui.label(RichText::new(DICTATION_HELP).small().weak());
+                if let Some(note) = &self.dictation_note {
+                    ui.label(RichText::new(note).small().color(RED));
+                }
+            });
+
+            section(ui, "Storage", |ui| {
+                let dir = self.root();
+                ui.horizontal(|ui| {
+                    ui.label(dir.display().to_string());
+                    if ui.small_button("Open").clicked() {
+                        let _ = std::fs::create_dir_all(&dir);
+                        open_path(&dir);
+                    }
+                });
+                ui.label(RichText::new("Each meeting is a folder with notes.md, meeting.json and its audio.").small().weak());
+            });
+        });
+        if changed {
+            self.apply_settings();
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(e) = self.error.clone() {
+                ui.label(RichText::new(format!("⚠ {e}")).color(RED));
+                if ui.small_button("Dismiss").clicked() {
+                    self.error = None;
+                }
+            } else {
+                ui.label(RichText::new(&self.status).weak());
+            }
+        });
+    }
+}
+
+const SYSTEM_AUDIO_HELP: &str = if cfg!(target_os = "macos") {
+    "macOS 14.6 or newer records what the computer plays; allow \"System Audio Recording\" when asked. \
+     On older macOS, install a loopback driver (such as BlackHole) and pick it as an input."
+} else if cfg!(target_os = "windows") {
+    "Windows records what the computer plays. Headphones give the cleanest transcript."
+} else {
+    "On Linux pick the \"Monitor of …\" input of your speakers (PulseAudio/PipeWire). If it isn't listed, \
+     choose the \"pulse\" or \"default\" input and select the monitor in pavucontrol's Recording tab."
+};
+
+const DICTATION_HELP: &str = if cfg!(target_os = "macos") {
+    "macOS will ask to allow Hed in Privacy & Security > Accessibility so it can paste for you."
+} else if cfg!(target_os = "linux") {
+    "Works on X11. On Wayland the global shortcut may not reach Hed."
+} else {
+    "The text is pasted where your cursor is; your clipboard is put back afterwards."
+};
+
+fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(8.0);
+    ui.label(RichText::new(title).strong().size(15.0));
+    egui::Frame::group(ui.style())
+        .inner_margin(10.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
+}
+
+fn level_bar(ui: &mut egui::Ui, label: &str, level: f32, color: Color32) {
+    ui.label(RichText::new(label).small());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(90.0, 8.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
+    let frac = (level * 12.0).sqrt().clamp(0.0, 1.0);
+    let mut fill = rect;
+    fill.set_width(rect.width() * frac);
+    painter.rect_filled(fill, 3.0, color);
+}
+
+fn transcript_tab(ui: &mut egui::Ui, m: &Meeting) {
+    if m.transcript.is_empty() {
+        ui.label(
+            RichText::new("The transcript appears here a few seconds after people speak.").weak(),
+        );
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            for s in store::clean_transcript(&m.transcript) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(store::fmt_ms(s.start_ms))
+                            .small()
+                            .weak()
+                            .monospace(),
+                    );
+                    let color = if s.speaker == Speaker::Me { ME } else { THEM };
+                    ui.label(RichText::new(s.speaker.label()).strong().color(color));
+                    ui.label(&s.text);
+                });
+            }
+        });
+}
+
+fn open_path(path: &std::path::Path) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(path).spawn();
+}
+
+fn model_choice(settings: &Settings) -> ModelChoice {
+    ModelChoice {
+        path: models::path(&settings.whisper_model),
+        language: settings.language.clone(),
+    }
+}
+
+impl eframe::App for HedApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.handle_events();
+        egui::Panel::left("sidebar")
+            .resizable(true)
+            .default_size(250.0)
+            .show(ui, |ui| self.sidebar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.set_max_width(900.0);
+            match &self.view {
+                View::Home => self.home(ui),
+                View::Settings => self.settings_view(ui),
+                View::Meeting(id) => {
+                    let id = id.clone();
+                    self.meeting_view(ui, id);
+                }
+            }
+        });
+        self.save_dirty(false);
+        let busy = self.session.is_some()
+            || self.transcriber.pending() > 0
+            || self.dictation_state == DictationState::Listening
+            || self.download.is_some();
+        if busy {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop_meeting();
+        self.save_dirty(true);
+    }
+}

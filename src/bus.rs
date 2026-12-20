@@ -1,0 +1,62 @@
+//! Messages from worker threads to the UI.
+
+use std::sync::mpsc::Sender;
+
+use crate::store::Segment;
+
+#[derive(Debug)]
+pub enum AppEvent {
+    /// A piece of transcript for a meeting.
+    Segment {
+        meeting_id: String,
+        segment: Segment,
+    },
+    /// Something the person should know, shown in the status bar.
+    Status(String),
+    Error(String),
+    ModelProgress {
+        name: String,
+        done: u64,
+        total: Option<u64>,
+    },
+    ModelReady(String),
+    /// AI-written notes for a meeting.
+    Enhanced {
+        meeting_id: String,
+        text: String,
+    },
+    /// An answer to a question about a meeting.
+    Answer {
+        meeting_id: String,
+        question: String,
+        text: String,
+    },
+    Dictation(DictationState),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DictationState {
+    Idle,
+    Listening,
+    Transcribing,
+    Pasted(String),
+    Failed(String),
+}
+
+/// Sends events to the UI and wakes it up.
+#[derive(Clone)]
+pub struct Bus {
+    tx: Sender<AppEvent>,
+    ctx: egui::Context,
+}
+
+impl Bus {
+    pub fn new(tx: Sender<AppEvent>, ctx: egui::Context) -> Self {
+        Self { tx, ctx }
+    }
+
+    pub fn send(&self, event: AppEvent) {
+        let _ = self.tx.send(event);
+        self.ctx.request_repaint();
+    }
+}

@@ -1,0 +1,42 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod audio;
+mod bus;
+mod cli;
+mod dictation;
+mod llm;
+mod markdown;
+mod models;
+mod session;
+mod settings;
+mod store;
+mod transcribe;
+
+fn main() -> eframe::Result {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // Route whisper.cpp's own messages through `log` instead of printing them.
+    whisper_rs::install_logging_hooks();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        std::process::exit(match cli::run(&args) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("hed: {e:#}");
+                1
+            }
+        });
+    }
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Hed")
+            .with_inner_size([1100.0, 720.0])
+            .with_min_inner_size([720.0, 480.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Hed",
+        options,
+        Box::new(|cc| Ok(Box::new(app::HedApp::new(cc)))),
+    )
+}
