@@ -44,7 +44,12 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           packaging/macos/bundle.sh
-          ditto -c -k --keepParent target/release/Hed.app hed-${{ matrix.name }}.zip
+          # A disk image opens with a double-click; a zip inside the artifact zip often won't.
+          mkdir dmg
+          cp -R target/release/Hed.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Hed -srcfolder dmg -ov -format UDZO hed-${{ matrix.name }}.dmg
+          hdiutil verify hed-${{ matrix.name }}.dmg
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

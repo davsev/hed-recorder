@@ -40,6 +40,7 @@ OpenAI-compatible server you choose.
 
 1. Download Hed for your system from the
    [latest build](../../actions/workflows/build.yml) (or a release), or build it yourself (below).
+   On a Mac, open `hed-macos-arm64.dmg` and drag Hed to Applications.
 2. Open it. Settings opens first: press **Download small** to get the speech model (466 MB,
    once). `base` is faster on older computers; `large-v3-turbo` is the most accurate.
 3. For AI notes, install [Ollama](https://ollama.com) and run `ollama pull llama3.2`. Bigger
