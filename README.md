@@ -24,6 +24,10 @@ OpenAI-compatible server you choose.
   picks up the speakers, the duplicate is dropped.
 - **Live transcript** a few seconds behind the conversation, in 99 languages, detected
   automatically.
+- **Hebrew and English.** Choose "Hebrew or English (detects each call)" in Settings: each
+  call is detected as one or the other. Tick "Use ivrit.ai's Hebrew model" for much better
+  Hebrew from [ivrit.ai](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml); English
+  calls keep the regular model. Hebrew shows right to left in notes and transcripts.
 - **Ask** questions about any past meeting ("What did we decide about pricing?").
 - **Dictation anywhere.** Hold `Ctrl+Shift+Space` (macOS: `Control+Option+Space`), speak,
   let go, and the text is pasted. Tap once for hands-free and tap again to finish. Turn on
@@ -111,4 +115,5 @@ the shortcut and pasting, and `src/app.rs` is the window.
 
 ## Licence
 
-MIT or Apache-2.0, at your option.
+MIT or Apache-2.0, at your option. The bundled Noto Sans Hebrew font is under the SIL Open
+Font License (`assets/fonts/OFL.txt`).

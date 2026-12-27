@@ -17,6 +17,10 @@ pub const MODELS: &[(&str, &str, &str)] = &[
     ("small.en", "466 MB", "English only, good"),
 ];
 
+/// ivrit.ai's Whisper large-v3-turbo, fine-tuned on Hebrew (Apache-2.0).
+pub const HEBREW: &str = "ivrit-large-v3-turbo";
+pub const HEBREW_SIZE: &str = "1.6 GB";
+
 pub fn path(name: &str) -> PathBuf {
     models_dir().join(format!("ggml-{name}.bin"))
 }
@@ -29,6 +33,9 @@ pub fn is_downloaded(name: &str) -> bool {
 }
 
 fn url(name: &str) -> String {
+    if name == HEBREW {
+        return "https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml/resolve/main/ggml-model.bin".into();
+    }
     format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{name}.bin")
 }
 
