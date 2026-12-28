@@ -1,7 +1,8 @@
 //! The window: meetings on the left, the open meeting on the right.
 
 use std::collections::HashSet;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,7 @@ use crate::audio::{self, DeviceInfo};
 use crate::bus::{AppEvent, Bus, DictationState};
 use crate::calls::{self, Call};
 use crate::dictation;
+use crate::drive::{self, Account, Upload};
 use crate::llm::{self, LlmConfig};
 use crate::models;
 use crate::session::{self, Session};
@@ -101,7 +103,24 @@ pub struct HedApp {
     confirm_delete: Option<String>,
     show_my_notes: bool,
     edit_notes: bool,
+    /// The sidebar shows only this recurring meeting, and new meetings join it.
+    series_filter: Option<String>,
+    /// The name being typed for a new recurring meeting.
+    new_series: Option<String>,
+    account: Option<Account>,
+    uploads: Sender<Upload>,
+    /// Meetings whose copy in Google Drive may be out of date.
+    drive_queue: HashSet<String>,
+    uploading: Option<String>,
+    drive_error: Option<String>,
+    /// Uploads wait until then: a pause after the last edit, longer after a failure.
+    drive_wait: Instant,
+    /// Set while the browser is open for Google sign-in; setting it to true cancels.
+    signing_in: Option<Arc<AtomicBool>>,
 }
+
+const DRIVE_PAUSE: Duration = Duration::from_secs(10);
+const DRIVE_RETRY: Duration = Duration::from_secs(300);
 
 impl HedApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -118,6 +137,7 @@ impl HedApp {
             };
         calls::watch(shared_settings.clone(), bus.clone());
         let meetings = store::list(&settings.meetings_dir());
+        let uploads = drive::start(bus.clone());
         let mut style = (*cc.egui_ctx.global_style()).clone();
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
@@ -139,6 +159,7 @@ impl HedApp {
             bus,
             rx,
             transcriber,
+            drive_queue: drive_ids(&meetings),
             meetings,
             dirty: HashSet::new(),
             last_save: Instant::now(),
@@ -163,6 +184,14 @@ impl HedApp {
             confirm_delete: None,
             show_my_notes: false,
             edit_notes: false,
+            series_filter: None,
+            new_series: None,
+            account: Account::load(),
+            uploads,
+            uploading: None,
+            drive_error: None,
+            drive_wait: Instant::now(),
+            signing_in: None,
         }
     }
 
@@ -241,6 +270,50 @@ impl HedApp {
                     }
                     self.dictation_state = state;
                 }
+                AppEvent::DriveSignIn(result) => {
+                    self.signing_in = None;
+                    match result {
+                        Ok(email) => {
+                            self.account = Account::load();
+                            self.drive_error = None;
+                            self.drive_wait = Instant::now();
+                            self.status = format!("Connected to Google Drive as {email}.");
+                        }
+                        Err(e) => self.error = Some(format!("Google Drive: {e}")),
+                    }
+                }
+                AppEvent::DriveSaved {
+                    meeting_id,
+                    hash,
+                    link,
+                } => {
+                    self.uploading = None;
+                    self.drive_error = None;
+                    if let Some(m) = self.meeting_mut(&meeting_id) {
+                        m.drive_hash = Some(hash);
+                        m.drive_link = link.or(m.drive_link.take());
+                        self.status = format!("Saved \"{}\" to Google Drive.", m.title);
+                        self.dirty.insert(meeting_id);
+                    }
+                }
+                AppEvent::DriveFailed {
+                    meeting_id,
+                    error,
+                    signed_out,
+                } => {
+                    self.uploading = None;
+                    self.drive_queue.insert(meeting_id);
+                    self.drive_wait = Instant::now() + DRIVE_RETRY;
+                    if signed_out {
+                        if let Some(account) = self.account.take() {
+                            account.sign_out();
+                        }
+                        self.error = Some(
+                            "Google Drive was disconnected. Connect it again in Settings.".into(),
+                        );
+                    }
+                    self.drive_error = Some(error);
+                }
             }
         }
     }
@@ -311,20 +384,131 @@ impl HedApp {
         }
         let root = self.root();
         for id in std::mem::take(&mut self.dirty) {
-            if let Some(m) = self.meeting(&id)
-                && let Err(e) = m.save(&root)
-            {
-                self.error = Some(format!("Couldn't save {}: {e}", m.title));
+            let recording = self.session.as_ref().is_some_and(|s| s.meeting_id == id);
+            let Some(m) = self.meeting_mut(&id) else {
+                continue;
+            };
+            let mut error = None;
+            if !recording && let Err(e) = m.settle(&root) {
+                error = Some(format!("Couldn't move {} to its folder: {e:#}", m.title));
+            }
+            if let Err(e) = m.save(&root) {
+                error = Some(format!("Couldn't save {}: {e:#}", m.title));
+            }
+            if m.drive {
+                self.drive_queue.insert(id);
+                self.drive_wait = self.drive_wait.max(Instant::now() + DRIVE_PAUSE);
+            }
+            if error.is_some() {
+                self.error = error;
             }
         }
         self.last_save = Instant::now();
+    }
+
+    /// Sends the next out-of-date meeting to Google Drive once its transcript is finished.
+    fn upload_next(&mut self) {
+        if self.account.is_none() || self.uploading.is_some() || Instant::now() < self.drive_wait {
+            return;
+        }
+        let recording = self.session.as_ref().map(|s| s.meeting_id.clone());
+        let transcribing = self.transcriber.pending() > 0;
+        let ready = self.drive_queue.iter().find(|id| {
+            !transcribing && recording.as_ref() != Some(*id) && !self.writing_notes.contains(*id)
+        });
+        let Some(id) = ready.cloned() else {
+            return;
+        };
+        self.drive_queue.remove(&id);
+        let Some(m) = self.meeting(&id) else {
+            return;
+        };
+        let empty = m.transcript.is_empty() && m.notes.trim().is_empty() && m.enhanced.is_none();
+        if !m.drive || empty {
+            return;
+        }
+        let upload = Upload::new(m);
+        if m.drive_hash.as_ref() != Some(&upload.hash) && self.uploads.send(upload).is_ok() {
+            self.uploading = Some(id);
+        }
+    }
+
+    fn connect_drive(&mut self) {
+        let Some(client) = drive::client(&self.settings) else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.signing_in = Some(cancel.clone());
+        let bus = self.bus.clone();
+        std::thread::spawn(move || {
+            let result = drive::sign_in(&client, &cancel, open_url);
+            bus.send(AppEvent::DriveSignIn(
+                result.map(|a| a.email).map_err(|e| format!("{e:#}")),
+            ));
+        });
+    }
+
+    fn choose_data_folder(&mut self) {
+        let Some(dir) = rfd::FileDialog::new()
+            .set_title("Where should Hed keep your meetings?")
+            .set_directory(self.root())
+            .pick_folder()
+        else {
+            return;
+        };
+        self.use_data_folder(Some(dir));
+    }
+
+    fn use_data_folder(&mut self, dir: Option<std::path::PathBuf>) {
+        self.save_dirty(true);
+        let old = self.root();
+        self.settings.data_dir = dir;
+        self.apply_settings();
+        if self.root() == old {
+            return;
+        }
+        self.meetings = store::list(&self.root());
+        self.drive_queue = drive_ids(&self.meetings);
+        self.series_filter = None;
+        self.status = format!(
+            "Meetings are now saved in {}. Earlier ones are still in {}.",
+            self.root().display(),
+            old.display()
+        );
+    }
+
+    /// Writes the shown meetings as two CSV files next to them and opens the folder.
+    fn export_csv(&mut self, series: Option<String>) {
+        let mut dir = self.root();
+        if let Some(s) = &series {
+            dir = dir.join(store::folder_name(s));
+        }
+        let picked: Vec<&Meeting> = self
+            .meetings
+            .iter()
+            .filter(|m| series.is_none() || m.series == series)
+            .collect();
+        let (list, lines) = store::to_csv(&picked);
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+        let result = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(dir.join(format!("Meetings {stamp}.csv")), list))
+            .and_then(|()| std::fs::write(dir.join(format!("Transcripts {stamp}.csv")), lines));
+        match result {
+            Ok(()) => {
+                self.status = format!("Exported {} meetings to {}", picked.len(), dir.display());
+                open_path(&dir);
+            }
+            Err(e) => self.error = Some(format!("Couldn't export: {e}")),
+        }
     }
 
     fn start_meeting(&mut self) {
         if self.session.is_some() {
             return;
         }
-        let meeting = Meeting::new();
+        let mut meeting = Meeting::new();
+        meeting.series = self.series_filter.clone();
+        meeting.drive = self.account.is_some() && self.settings.drive_new_meetings;
         let id = meeting.id.clone();
         let dir = meeting.dir(&self.root());
         if !models::is_downloaded(&self.settings.whisper_model) {
@@ -364,12 +548,19 @@ impl HedApp {
             let secs = session.elapsed().as_secs();
             session.stop();
             self.popup = None;
+            self.status = "Recording stopped. Finishing the transcript…".into();
+            let series = self
+                .meeting(&id)
+                .and_then(|m| store::guess_series(&self.meetings, m));
             if let Some(m) = self.meeting_mut(&id) {
                 m.duration_secs = secs;
+                if let Some(series) = series {
+                    self.status = format!("Recording stopped. Filed under {series}.");
+                    self.meeting_mut(&id).unwrap().series = Some(series);
+                }
             }
             self.dirty.insert(id);
             self.save_dirty(true);
-            self.status = "Recording stopped. Finishing the transcript…".into();
         }
     }
 
@@ -436,7 +627,10 @@ impl HedApp {
     }
 
     fn delete(&mut self, id: &str) {
-        let dir = self.root().join(id);
+        let root = self.root();
+        let Some(dir) = self.meeting(id).map(|m| m.dir(&root)) else {
+            return;
+        };
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             self.error = Some(format!("Couldn't delete the meeting: {e}"));
             return;
@@ -568,6 +762,7 @@ impl HedApp {
         }
         self.dictation_badge(ui);
         ui.separator();
+        self.series_picker(ui);
         let mut open: Option<String> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -578,6 +773,9 @@ impl HedApp {
                 }
                 let mut last_day = String::new();
                 for m in &self.meetings {
+                    if self.series_filter.is_some() && m.series != self.series_filter {
+                        continue;
+                    }
                     let day = m.created.format("%A, %b %-d").to_string();
                     if day != last_day {
                         ui.label(RichText::new(&day).small().weak());
@@ -601,6 +799,7 @@ impl HedApp {
         if let Some(id) = open {
             self.view = View::Meeting(id);
             self.question.clear();
+            self.new_series = None;
         }
         ui.separator();
         if ui
@@ -614,6 +813,126 @@ impl HedApp {
             self.inputs = audio::input_devices();
             self.outputs = audio::output_devices();
         }
+    }
+
+    /// Narrows the list to one recurring meeting.
+    fn series_picker(&mut self, ui: &mut egui::Ui) {
+        let names = store::series_names(&self.meetings);
+        if self
+            .series_filter
+            .as_ref()
+            .is_some_and(|s| !names.contains(s))
+        {
+            self.series_filter = None;
+        }
+        if names.is_empty() {
+            return;
+        }
+        egui::ComboBox::from_id_salt("series filter")
+            .selected_text(name_text(
+                ui,
+                self.series_filter.as_deref().unwrap_or("All meetings"),
+            ))
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.series_filter, None, "All meetings");
+                for name in &names {
+                    let text = name_text(ui, name);
+                    ui.selectable_value(&mut self.series_filter, Some(name.clone()), text);
+                }
+            });
+        if let Some(series) = self.series_filter.clone() {
+            ui.horizontal(|ui| {
+                if ui.small_button("Open folder").clicked() {
+                    open_path(&self.root().join(store::folder_name(&series)));
+                }
+                if ui
+                    .small_button("Export data")
+                    .on_hover_text("Save these meetings as spreadsheets (CSV) in their folder")
+                    .clicked()
+                {
+                    self.export_csv(Some(series));
+                }
+            });
+        }
+    }
+
+    /// Which recurring meeting this is, and whether Google Drive has a copy. Returns true
+    /// when something changed.
+    fn filing_row(&mut self, ui: &mut egui::Ui, idx: usize) -> bool {
+        let names = store::series_names(&self.meetings);
+        let m = &mut self.meetings[idx];
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Recurring meeting");
+            if let Some(name) = &mut self.new_series {
+                let mut lay = crate::bidi::layouter(egui::TextStyle::Body.resolve(ui.style()));
+                let align = crate::bidi::field_align(name);
+                let r = ui.add(
+                    egui::TextEdit::singleline(name)
+                        .layouter(&mut lay)
+                        .align(align)
+                        .hint_text("Name, such as Weekly sync")
+                        .desired_width(200.0),
+                );
+                if name.is_empty() && !r.has_focus() && !r.lost_focus() {
+                    r.request_focus();
+                }
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let typed = name.trim().to_string();
+                let add = ui
+                    .add_enabled(!typed.is_empty(), egui::Button::new("Add"))
+                    .clicked();
+                let cancel = ui.button("Cancel").clicked();
+                if (add || enter) && !typed.is_empty() {
+                    // Names that would share a folder are the same recurring meeting.
+                    let folder = store::folder_name(&typed).to_lowercase();
+                    let known = names
+                        .iter()
+                        .find(|n| store::folder_name(n).to_lowercase() == folder);
+                    m.series = Some(known.cloned().unwrap_or(typed));
+                    changed = true;
+                }
+                if changed || cancel {
+                    self.new_series = None;
+                }
+            } else {
+                egui::ComboBox::from_id_salt("series")
+                    .selected_text(name_text(ui, m.series.as_deref().unwrap_or("None")))
+                    .show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(&mut m.series, None, "None").changed();
+                        for name in &names {
+                            let text = name_text(ui, name);
+                            changed |= ui
+                                .selectable_value(&mut m.series, Some(name.clone()), text)
+                                .changed();
+                        }
+                        if ui.selectable_label(false, "New…").clicked() {
+                            self.new_series = Some(String::new());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Meetings of the same series are kept in their own folder");
+            }
+            if self.account.is_some() {
+                ui.separator();
+                changed |= ui
+                    .checkbox(&mut m.drive, "Save to Google Drive")
+                    .on_hover_text("The notes and transcript, never the audio")
+                    .changed();
+                if self.uploading.as_ref() == Some(&m.id) {
+                    ui.spinner();
+                } else if m.drive && self.drive_error.is_some() {
+                    ui.label(RichText::new("will try again soon").small().color(RED));
+                }
+            }
+            if let Some(link) = &m.drive_link
+                && ui.button("Open in Google Drive").clicked()
+            {
+                open_url(link);
+            }
+        });
+        changed
     }
 
     fn dictation_badge(&self, ui: &mut egui::Ui) {
@@ -800,6 +1119,9 @@ impl HedApp {
                     if ui.button("Keep").clicked() {
                         self.confirm_delete = None;
                     }
+                    if self.meetings[idx].drive_link.is_some() {
+                        ui.label(RichText::new("The copy in Google Drive stays.").small());
+                    }
                 } else if ui.button("Delete").clicked() {
                     self.confirm_delete = Some(id.clone());
                 }
@@ -813,6 +1135,7 @@ impl HedApp {
                 );
             }
         });
+        changed |= self.filing_row(ui, idx);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Notes, "Notes");
             let n = self.meetings[idx].transcript.len();
@@ -1105,21 +1428,118 @@ impl HedApp {
                 }
             });
 
-            section(ui, "Storage", |ui| {
+            section(ui, "Where meetings are saved", |ui| {
                 let dir = self.root();
+                ui.label(dir.display().to_string());
+                // Files being recorded can't change folders.
+                let idle = self.session.is_none() && self.transcriber.pending() == 0;
                 ui.horizontal(|ui| {
-                    ui.label(dir.display().to_string());
-                    if ui.small_button("Open").clicked() {
+                    if ui.button("Open").clicked() {
                         let _ = std::fs::create_dir_all(&dir);
                         open_path(&dir);
                     }
+                    if ui.add_enabled(idle, egui::Button::new("Choose folder…")).clicked() {
+                        self.choose_data_folder();
+                    }
+                    if self.settings.data_dir.is_some()
+                        && ui.add_enabled(idle, egui::Button::new("Use Documents/Hed")).clicked()
+                    {
+                        self.use_data_folder(None);
+                    }
+                    if ui.button("Export all as spreadsheets").clicked() {
+                        self.export_csv(None);
+                    }
                 });
-                ui.label(RichText::new("Each meeting is a folder with notes.md, meeting.json and its audio.").small().weak());
+                ui.label(RichText::new(
+                    "Each meeting is a folder with notes.md, meeting.json and its audio. Recurring meetings \
+                     share a folder. If iCloud, OneDrive or Dropbox syncs the folder you choose, they get a copy too.",
+                ).small().weak());
             });
+
+            section(ui, "Google Drive (optional)", |ui| changed |= self.drive_settings(ui));
         });
         if changed {
             self.apply_settings();
         }
+    }
+
+    fn drive_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        if let Some(account) = &self.account {
+            ui.label(RichText::new(format!("✔ Connected as {}", account.email)).color(ACCENT));
+            changed |= ui
+                .checkbox(
+                    &mut self.settings.drive_new_meetings,
+                    "Save every new meeting to Google Drive",
+                )
+                .changed();
+            if let Some(e) = self.drive_error.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("Last upload failed: {e}"))
+                            .small()
+                            .color(RED),
+                    );
+                    if ui.small_button("Try again").clicked() {
+                        self.drive_error = None;
+                        self.drive_queue = drive_ids(&self.meetings);
+                        self.drive_wait = Instant::now();
+                    }
+                });
+            }
+            if ui.button("Disconnect").clicked()
+                && let Some(account) = self.account.take()
+            {
+                account.sign_out();
+                self.drive_error = None;
+                self.status = "Google Drive is disconnected. Files already there stay.".into();
+            }
+        } else if let Some(cancel) = &self.signing_in {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Finish signing in to Google in your browser.");
+                if ui.button("Cancel").clicked() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            });
+        } else {
+            let ready = drive::client(&self.settings).is_some();
+            if ui
+                .add_enabled(ready, egui::Button::new("Connect Google Drive"))
+                .clicked()
+            {
+                self.connect_drive();
+            }
+            if !ready {
+                ui.label("Optional. This copy of Hed has no Google sign-in built in, so it needs your own Google Cloud client.");
+            }
+            egui::CollapsingHeader::new("Use your own Google Cloud client").show(ui, |ui| {
+                egui::Grid::new("google").num_columns(2).show(ui, |ui| {
+                    ui.label("Client ID");
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.settings.google_client_id)
+                                .desired_width(320.0),
+                        )
+                        .changed();
+                    ui.end_row();
+                    ui.label("Client secret");
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.settings.google_client_secret)
+                                .password(true)
+                                .desired_width(320.0),
+                        )
+                        .changed();
+                    ui.end_row();
+                });
+                if ui.link("How to create one").clicked() {
+                    open_url(DRIVE_GUIDE);
+                }
+            });
+        }
+        ui.label(RichText::new(DRIVE_HELP).small().weak());
+        changed
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1156,6 +1576,11 @@ const CALLS_HELP: &str = if cfg!(target_os = "macos") {
     "Hed has to be open. It only looks at which app is using the microphone and the title of its window, \
      on this computer."
 };
+const DRIVE_GUIDE: &str = "https://github.com/davsev/hed-recorder/blob/main/docs/google-drive.md";
+
+const DRIVE_HELP: &str = "Notes and transcripts go straight from this computer to a Hed folder in your own Drive, \
+     as Google Docs. The audio stays here. Hed can only see the files it made. If you edit a \
+     document in Drive, a later change in Hed replaces your edit.";
 
 const DICTATION_HELP: &str = if cfg!(target_os = "macos") {
     "macOS will ask to allow Hed in Privacy & Security > Accessibility so it can paste for you."
@@ -1232,6 +1657,29 @@ fn open_path(path: &std::path::Path) {
     let _ = std::process::Command::new(program).arg(path).spawn();
 }
 
+fn open_url(url: &str) {
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    #[cfg(not(target_os = "windows"))]
+    open_path(std::path::Path::new(url));
+}
+
+/// A meeting series' name on a button or in a list, readable in Hebrew too.
+fn name_text(ui: &egui::Ui, name: &str) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    crate::bidi::rich(name, font, ui.visuals().text_color())
+}
+
+fn drive_ids(meetings: &[Meeting]) -> HashSet<String> {
+    meetings
+        .iter()
+        .filter(|m| m.drive)
+        .map(|m| m.id.clone())
+        .collect()
+}
+
 fn model_choice(settings: &Settings) -> ModelChoice {
     ModelChoice {
         path: models::path(&settings.whisper_model),
@@ -1283,6 +1731,18 @@ impl eframe::App for HedApp {
         });
         let ctx = ui.ctx().clone();
         self.call_popup(&ctx);
+        self.save_dirty(false);
+        self.upload_next();
+        if self.account.is_some() && !self.drive_queue.is_empty() {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+        let busy = self.session.is_some()
+            || self.transcriber.pending() > 0
+            || self.dictation_state == DictationState::Listening
+            || self.download.is_some();
+        if busy {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

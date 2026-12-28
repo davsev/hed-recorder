@@ -7,6 +7,7 @@ mod bus;
 mod calls;
 mod cli;
 mod dictation;
+mod drive;
 mod fonts;
 mod llm;
 mod markdown;

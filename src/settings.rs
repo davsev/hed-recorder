@@ -48,6 +48,11 @@ pub struct Settings {
     pub dictation_ai_cleanup: bool,
     /// Where meetings are saved; `None` uses Documents/Hed.
     pub data_dir: Option<PathBuf>,
+    /// New meetings are also copied to Google Drive, once an account is connected.
+    pub drive_new_meetings: bool,
+    /// A Google Cloud "Desktop app" client to use instead of the one built into Hed.
+    pub google_client_id: String,
+    pub google_client_secret: String,
 }
 
 impl Default for Settings {
@@ -69,6 +74,9 @@ impl Default for Settings {
             dictation_enabled: true,
             dictation_ai_cleanup: false,
             data_dir: None,
+            drive_new_meetings: true,
+            google_client_id: String::new(),
+            google_client_secret: String::new(),
         }
     }
 }

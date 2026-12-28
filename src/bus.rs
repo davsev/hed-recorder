@@ -37,6 +37,19 @@ pub enum AppEvent {
     Call(Option<Call>),
     /// Why meetings can't be noticed on this computer; `None` once they can.
     CallsUnavailable(Option<String>),
+    /// Google sign-in finished: the account's address, or why it failed.
+    DriveSignIn(Result<String, String>),
+    DriveSaved {
+        meeting_id: String,
+        hash: String,
+        link: Option<String>,
+    },
+    DriveFailed {
+        meeting_id: String,
+        error: String,
+        /// Google no longer accepts the saved sign-in.
+        signed_out: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

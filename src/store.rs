@@ -1,4 +1,5 @@
 //! Meetings on disk: one folder per meeting with `meeting.json`, `notes.md` and the audio.
+//! Meetings of a series (a recurring meeting) sit together in a folder named after it.
 
 use std::path::{Path, PathBuf};
 
@@ -54,6 +55,25 @@ pub struct Meeting {
     /// Questions asked about this meeting and their answers.
     #[serde(default)]
     pub qa: Vec<(String, String)>,
+    /// The recurring meeting this belongs to, such as "Weekly sync".
+    #[serde(default)]
+    pub series: Option<String>,
+    /// Keep a copy of the notes and transcript in the person's Google Drive.
+    #[serde(default)]
+    pub drive: bool,
+    /// Fingerprint of what was last uploaded, to tell whether the copy is up to date.
+    #[serde(default)]
+    pub drive_hash: Option<String>,
+    #[serde(default)]
+    pub drive_link: Option<String>,
+    /// The folder this meeting is in now, relative to the data folder: empty, or a series
+    /// folder. It catches up with `series` in `settle`.
+    #[serde(skip)]
+    place: String,
+}
+
+fn default_title(created: &DateTime<Local>) -> String {
+    format!("Meeting {}", created.format("%b %-d, %H:%M"))
 }
 
 impl Meeting {
@@ -61,7 +81,7 @@ impl Meeting {
         let created = Local::now();
         Self {
             id: created.format("%Y-%m-%d_%H-%M-%S").to_string(),
-            title: format!("Meeting {}", created.format("%b %-d, %H:%M")),
+            title: default_title(&created),
             created,
             call_app: None,
             call_title: None,
@@ -70,6 +90,11 @@ impl Meeting {
             transcript: Vec::new(),
             enhanced: None,
             qa: Vec::new(),
+            series: None,
+            drive: false,
+            drive_hash: None,
+            drive_link: None,
+            place: String::new(),
         }
     }
 
@@ -91,7 +116,29 @@ impl Meeting {
     }
 
     pub fn dir(&self, root: &Path) -> PathBuf {
-        root.join(&self.id)
+        root.join(&self.place).join(&self.id)
+    }
+
+    /// Moves the meeting's folder to where its series belongs. Must not be called while the
+    /// meeting is being recorded, because its audio files are open.
+    pub fn settle(&mut self, root: &Path) -> anyhow::Result<()> {
+        let place = self.series.as_deref().map(folder_name).unwrap_or_default();
+        if place == self.place {
+            return Ok(());
+        }
+        let from = self.dir(root);
+        let to = root.join(&place).join(&self.id);
+        if from.exists() {
+            anyhow::ensure!(!to.exists(), "{} already exists", to.display());
+            std::fs::create_dir_all(root.join(&place))?;
+            std::fs::rename(&from, &to)?;
+            if !self.place.is_empty() {
+                // Only succeeds when the old series folder is now empty.
+                let _ = std::fs::remove_dir(root.join(&self.place));
+            }
+        }
+        self.place = place;
+        Ok(())
     }
 
     /// Adds a segment, keeping the transcript in time order.
@@ -165,17 +212,157 @@ impl Meeting {
     }
 }
 
-/// Lists saved meetings, newest first.
-pub fn list(root: &Path) -> Vec<Meeting> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut out: Vec<Meeting> = entries
+fn subfolders(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .into_iter()
         .flatten()
-        .filter_map(|e| Meeting::load(root, &e.file_name().to_string_lossy()).ok())
-        .collect();
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Lists saved meetings, newest first, including those inside series folders.
+pub fn list(root: &Path) -> Vec<Meeting> {
+    let mut out = Vec::new();
+    for name in subfolders(root) {
+        if root.join(&name).join("meeting.json").exists() {
+            out.extend(Meeting::load(root, &name));
+            continue;
+        }
+        let folder = root.join(&name);
+        for id in subfolders(&folder) {
+            if let Ok(mut m) = Meeting::load(&folder, &id) {
+                m.place = name.clone();
+                // The folder wins: people may rename it or move meetings between folders.
+                if m.series.as_deref().map(folder_name).as_ref() != Some(&name) {
+                    m.series = Some(name.clone());
+                }
+                out.push(m);
+            }
+        }
+    }
     out.sort_by_key(|m| std::cmp::Reverse(m.created));
     out
+}
+
+/// A series name as a folder name that Windows, macOS and Linux all accept.
+pub fn folder_name(series: &str) -> String {
+    let clean: String = series
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .take(60)
+        .collect();
+    let clean = clean.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    let stem = clean.split('.').next().unwrap_or("").trim().to_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()));
+    if clean.is_empty() || reserved {
+        format!("_{clean}")
+    } else {
+        clean.to_string()
+    }
+}
+
+/// Names of all recurring meetings, in alphabetical order.
+pub fn series_names(meetings: &[Meeting]) -> Vec<String> {
+    let mut names: Vec<String> = meetings.iter().filter_map(|m| m.series.clone()).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    names
+}
+
+/// The series a meeting probably belongs to: one with its name, or one that already has a
+/// meeting with the same title.
+pub fn guess_series(meetings: &[Meeting], m: &Meeting) -> Option<String> {
+    let title = m.title.trim().to_lowercase();
+    if m.series.is_some() || title.is_empty() || m.title == default_title(&m.created) {
+        return None;
+    }
+    meetings
+        .iter()
+        .filter(|other| other.id != m.id)
+        .find(|other| {
+            other.title.trim().to_lowercase() == title
+                || other
+                    .series
+                    .as_ref()
+                    .is_some_and(|s| s.to_lowercase() == title)
+        })
+        .and_then(|other| other.series.clone())
+}
+
+fn csv_row(out: &mut String, cells: &[&str]) {
+    for (i, cell) in cells.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        // Spreadsheets run cells that start like this as formulas.
+        if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            out.push('\'');
+        }
+        out.push_str(&cell.replace('"', "\"\""));
+        out.push('"');
+    }
+    out.push_str("\r\n");
+}
+
+/// Two spreadsheets (CSV): one row per meeting, and one row per thing said.
+pub fn to_csv(meetings: &[&Meeting]) -> (String, String) {
+    // The byte order mark makes Excel read Hebrew and other scripts correctly.
+    let mut list = String::from("\u{feff}");
+    let mut lines = String::from("\u{feff}");
+    csv_row(
+        &mut list,
+        &[
+            "date", "time", "series", "meeting", "minutes", "my notes", "AI notes",
+        ],
+    );
+    csv_row(
+        &mut lines,
+        &["date", "time", "series", "meeting", "at", "speaker", "text"],
+    );
+    for m in meetings {
+        let date = m.created.format("%Y-%m-%d").to_string();
+        let time = m.created.format("%H:%M").to_string();
+        let series = m.series.as_deref().unwrap_or("");
+        csv_row(
+            &mut list,
+            &[
+                &date,
+                &time,
+                series,
+                &m.title,
+                &m.duration_secs.div_ceil(60).to_string(),
+                m.notes.trim(),
+                m.enhanced.as_deref().unwrap_or("").trim(),
+            ],
+        );
+        for s in clean_transcript(&m.transcript) {
+            csv_row(
+                &mut lines,
+                &[
+                    &date,
+                    &time,
+                    series,
+                    &m.title,
+                    &fmt_ms(s.start_ms),
+                    s.speaker.label(),
+                    s.text.trim(),
+                ],
+            );
+        }
+    }
+    (list, lines)
 }
 
 pub fn fmt_ms(ms: u64) -> String {
@@ -304,5 +491,88 @@ mod tests {
         assert_eq!(listed[0].notes, "budget");
         assert!(root.join(&m.id).join("notes.md").exists());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("hed-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        root
+    }
+
+    #[test]
+    fn a_series_meeting_moves_to_its_folder_and_back() {
+        let root = temp("series");
+        let mut m = Meeting::new();
+        m.save(&root).unwrap();
+        std::fs::write(m.dir(&root).join("mic.wav"), "audio").unwrap();
+        m.series = Some("סטטוס שבועי: צוות".into());
+        m.settle(&root).unwrap();
+        m.save(&root).unwrap();
+        let folder = root.join("סטטוס שבועי- צוות");
+        assert!(folder.join(&m.id).join("mic.wav").exists());
+        assert!(!root.join(&m.id).exists());
+
+        let mut listed = list(&root);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].series, m.series);
+        assert_eq!(listed[0].dir(&root), m.dir(&root));
+
+        // Renaming the folder outside Hed renames the series.
+        std::fs::rename(&folder, root.join("Team")).unwrap();
+        listed = list(&root);
+        assert_eq!(listed[0].series.as_deref(), Some("Team"));
+
+        listed[0].series = None;
+        listed[0].settle(&root).unwrap();
+        assert!(root.join(&m.id).join("mic.wav").exists());
+        assert!(!root.join("Team").exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn series_folders_stay_inside_the_data_folder() {
+        for name in [
+            "../../etc",
+            "..",
+            "/abs",
+            "C:\\x",
+            "  ",
+            "con",
+            "NUL.txt",
+            "LPT1",
+        ] {
+            let folder = folder_name(name);
+            assert!(!folder.is_empty() && folder != "..", "{name}");
+            assert!(!folder.contains(['/', '\\', ':']), "{name} -> {folder}");
+            assert_ne!(folder.to_lowercase(), "con");
+        }
+        assert_eq!(folder_name("NUL.txt"), "_NUL.txt");
+        assert_eq!(folder_name("Weekly sync"), "Weekly sync");
+    }
+
+    #[test]
+    fn a_repeated_title_suggests_the_same_series() {
+        let mut old = Meeting::new();
+        old.id = "old".into();
+        old.title = "Design review".into();
+        old.series = Some("Design".into());
+        let mut new = Meeting::new();
+        assert_eq!(guess_series(&[old.clone()], &new), None);
+        new.title = "design review ".into();
+        assert_eq!(guess_series(&[old.clone()], &new), Some("Design".into()));
+        new.title = "Design".into();
+        assert_eq!(guess_series(&[old], &new), Some("Design".into()));
+    }
+
+    #[test]
+    fn csv_quotes_text_and_disarms_formulas() {
+        let mut m = Meeting::new();
+        m.title = "Q1, \"final\"".into();
+        m.add_segment(seg(61_000, Speaker::Them, "=HYPERLINK(1)"));
+        let (list, lines) = to_csv(&[&m]);
+        assert!(list.starts_with('\u{feff}'));
+        assert!(list.contains("\"Q1, \"\"final\"\"\""));
+        assert!(lines.contains("\"01:01\",\"Them\",\"'=HYPERLINK(1)\""));
+        assert_eq!(lines.lines().count(), 2);
     }
 }
