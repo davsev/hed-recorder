@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::Lang;
+
 /// Where the other side of the call comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SystemAudio {
@@ -27,6 +29,8 @@ pub enum OnCall {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// The language of Hed's own interface.
+    pub interface: Lang,
     /// cpal device id of the microphone; `None` uses the default input.
     pub mic_device: Option<String>,
     pub system_audio: SystemAudio,
@@ -58,6 +62,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            interface: Lang::of_computer(),
             mic_device: None,
             system_audio: if cfg!(any(target_os = "windows", target_os = "macos")) {
                 SystemAudio::DefaultOutput

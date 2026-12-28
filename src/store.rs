@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
+use crate::lang::{date_time, t};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Speaker {
     /// The microphone: the person using Hed.
@@ -73,7 +75,7 @@ pub struct Meeting {
 }
 
 fn default_title(created: &DateTime<Local>) -> String {
-    format!("Meeting {}", created.format("%b %-d, %H:%M"))
+    format!("{} {}", t("Meeting", "פגישה"), date_time(created))
 }
 
 impl Meeting {
@@ -101,10 +103,10 @@ impl Meeting {
     /// Notes which online meeting this is, and names it after the meeting unless the person
     /// already renamed it.
     pub fn set_call(&mut self, app: &str, title: Option<&str>) {
-        let when = self.created.format("%b %-d, %H:%M");
+        let when = date_time(&self.created);
         let auto = |app: Option<&str>, title: Option<&str>| {
             title.map_or_else(
-                || format!("{} {when}", app.unwrap_or("Meeting")),
+                || format!("{} {when}", app.unwrap_or(t("Meeting", "פגישה"))),
                 String::from,
             )
         };

@@ -1,71 +1,81 @@
 //! Draws the notes' Markdown: headings, bullets, bold, and to-do boxes you can tick.
 
-use egui::{RichText, Ui};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Align, Color32, FontId, Layout, Sense, Ui, vec2};
+
+use crate::bidi;
+use crate::ui::{self, Weight, font};
 
 /// Shows `text`; ticking a to-do box edits it. Returns true when it changed.
 pub fn show(ui: &mut Ui, text: &mut String) -> bool {
     let mut toggle: Option<usize> = None;
     let mut offset = 0;
+    let body = font(16.0, Weight::Regular);
+    ui.spacing_mut().item_spacing.y = 6.0;
     for line in text.split_inclusive('\n') {
         let start = offset;
         offset += line.len();
         let line = line.trim_end_matches(['\n', '\r']);
         let indent = line.len() - line.trim_start().len();
-        let trimmed = line.trim_start();
-        if trimmed.is_empty() {
+        let line = line.trim_start();
+        if line.is_empty() {
             ui.add_space(4.0);
             continue;
         }
-        if let Some((level, rest)) = heading(trimmed) {
-            let size = match level {
-                1 => 22.0,
-                2 => 18.0,
-                _ => 15.5,
-            };
-            ui.add_space(if level <= 2 { 8.0 } else { 4.0 });
-            if crate::bidi::has_rtl(rest) {
-                let color = ui.visuals().strong_text_color();
-                crate::bidi::label(ui, &strip_bold(rest), egui::FontId::proportional(size), color);
-            } else {
-                ui.label(RichText::new(strip_bold(rest)).size(size).strong());
-            }
+        if let Some((level, rest)) = heading(line) {
+            ui.add_space(10.0);
+            let size = if level == 1 { 20.0 } else { 17.0 };
+            bidi::label(ui, &strip_bold(rest), font(size, Weight::Semi), ui::TEXT);
             continue;
         }
-        if crate::bidi::has_rtl(trimmed) && todo(trimmed).is_none() {
-            let text = match trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
-                Some(rest) => format!("• {}", strip_bold(rest)),
-                None => strip_bold(trimmed),
-            };
-            let body = egui::TextStyle::Body.resolve(ui.style());
-            crate::bidi::label(ui, &text, body, ui.visuals().text_color());
+        let task = todo(line);
+        let item = task.or_else(|| {
+            let rest = line
+                .strip_prefix("- ")
+                .or_else(|| line.strip_prefix("* "))?;
+            Some((false, rest))
+        });
+        let Some((done, rest)) = item else {
+            inline(ui, line, body.clone(), ui::BODY);
             continue;
-        }
-        let row = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui)| {
-            if crate::bidi::has_rtl(trimmed) {
-                let size = egui::vec2(ui.available_width(), 0.0);
-                ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), body);
-            } else {
-                ui.horizontal_wrapped(body);
-            }
         };
-        row(ui, &mut |ui| {
-            ui.add_space(indent as f32 * 6.0);
-            if let Some((done, rest)) = todo(trimmed) {
+        // The mark goes where the item starts reading.
+        let layout = if bidi::is_rtl(rest) {
+            Layout::right_to_left(Align::TOP)
+        } else {
+            Layout::left_to_right(Align::TOP)
+        };
+        let size = vec2(ui.available_width(), 0.0);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.add_space(indent as f32 * 8.0);
+            if task.is_some() {
                 let mut checked = done;
-                if ui.checkbox(&mut checked, "").changed() {
-                    // The box is at "- [" + 1, counted from the line start.
+                if ui::checkbox(ui, &mut checked, rest).changed() {
+                    // The mark is after "- [", counted from the line start.
                     toggle = Some(start + indent + 3);
                 }
-                inline(ui, rest, done);
-            } else if let Some(rest) = trimmed
-                .strip_prefix("- ")
-                .or_else(|| trimmed.strip_prefix("* "))
-            {
-                ui.label("•");
-                inline(ui, rest, false);
+                ui.add_space(2.0);
             } else {
-                inline(ui, trimmed, false);
+                let (dot, _) = ui.allocate_exact_size(vec2(12.0, 24.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 2.5, ui::MUTED);
             }
+            let layout = Layout::top_down(if bidi::is_rtl(rest) {
+                Align::RIGHT
+            } else {
+                Align::LEFT
+            });
+            ui.with_layout(layout, |ui| {
+                if task.is_some() {
+                    // Lines up with the box.
+                    ui.add_space(3.0);
+                }
+                inline(
+                    ui,
+                    rest,
+                    body.clone(),
+                    if done { ui::MUTED } else { ui::BODY },
+                );
+            });
         });
     }
     if let Some(at) = toggle {
@@ -108,28 +118,24 @@ fn strip_bold(text: &str) -> String {
     text.replace("**", "")
 }
 
-fn inline(ui: &mut Ui, text: &str, done: bool) {
-    if crate::bidi::has_rtl(text) {
-        let body = egui::TextStyle::Body.resolve(ui.style());
-        let color = if done { ui.visuals().weak_text_color() } else { ui.visuals().text_color() };
-        ui.label(crate::bidi::line(ui, &strip_bold(text), body, color));
+/// Text with **bold** parts. Bold is left out of right-to-left text, whose words are
+/// drawn one by one.
+fn inline(ui: &mut Ui, text: &str, face: FontId, color: Color32) {
+    if bidi::has_rtl(text) || !text.contains("**") {
+        bidi::label(ui, &strip_bold(text), face, color);
         return;
     }
-    let mut job = egui::text::LayoutJob::default();
-    let style = ui.style();
+    let mut job = LayoutJob::default();
     for (i, part) in text.split("**").enumerate() {
-        let mut rt = RichText::new(part);
-        if i % 2 == 1 {
-            rt = rt.strong();
-        }
-        if done {
-            rt = rt.strikethrough().weak();
-        }
-        rt.append_to(
-            &mut job,
-            style,
-            egui::FontSelection::Default,
-            egui::Align::Center,
+        let (weight, color) = if i % 2 == 1 {
+            (Weight::Semi, ui::TEXT)
+        } else {
+            (Weight::Regular, color)
+        };
+        job.append(
+            part,
+            0.0,
+            TextFormat::simple(font(face.size, weight), color),
         );
     }
     job.wrap.max_width = ui.available_width();

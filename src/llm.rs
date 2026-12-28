@@ -70,9 +70,14 @@ pub fn chat(cfg: &LlmConfig, system: &str, user: &str) -> anyhow::Result<String>
     }
     let mut resp = req.send_json(&body).map_err(|e| {
         if is_ollama(&cfg.base_url) {
-            anyhow!("Can't reach Ollama at {} ({e}). Install it from ollama.com and run `ollama pull {}`", cfg.base_url, cfg.model)
+            anyhow!(crate::tr!(
+                "Can't reach Ollama at {} ({e}). Install it from ollama.com and run `ollama pull {}`",
+                "אין תשובה מ-Ollama בכתובת {} ({e}). מתקינים אותו מהאתר ollama.com ומריצים \u{2066}`ollama pull {}`\u{2069}",
+                cfg.base_url,
+                cfg.model
+            ))
         } else {
-            anyhow!("Can't reach the AI server at {} ({e})", cfg.base_url)
+            anyhow!(crate::tr!("Can't reach the AI server at {} ({e})", "אין תשובה משרת ה-AI בכתובת {} ({e})", cfg.base_url))
         }
     })?;
     let status = resp.status();
@@ -89,14 +94,14 @@ pub fn chat(cfg: &LlmConfig, system: &str, user: &str) -> anyhow::Result<String>
                     .and_then(|e| e.as_str().map(str::to_string))
             })
             .unwrap_or_else(|| text.chars().take(300).collect());
-        return Err(anyhow!("The AI server said {status}: {detail}"));
+        return Err(anyhow!(crate::tr!("The AI server said {status}: {detail}", "שרת ה-AI ענה {status}: {detail}")));
     }
     let v: Value = serde_json::from_str(&text).context("the AI server's reply isn't JSON")?;
     let content = v
         .pointer("/message/content")
         .or_else(|| v.pointer("/choices/0/message/content"))
         .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("The AI server's reply has no text"))?;
+        .ok_or_else(|| anyhow!(crate::lang::t("The AI server's reply has no text", "אין טקסט בתשובה של שרת ה-AI")))?;
     Ok(strip_thinking(content).trim().to_string())
 }
 

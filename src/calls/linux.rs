@@ -11,7 +11,10 @@ pub fn mic_users() -> anyhow::Result<Vec<MicUser>> {
         .args(["list", "source-outputs"])
         .env("LC_ALL", "C")
         .output()
-        .context("Noticing calls needs pactl (package pulseaudio-utils)")?;
+        .context(crate::lang::t(
+            "Noticing calls needs pactl (package pulseaudio-utils)",
+            "כדי לזהות שיחות צריך את pactl (החבילה pulseaudio-utils)",
+        ))?;
     anyhow::ensure!(
         out.status.success(),
         "pactl: {}",

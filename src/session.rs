@@ -61,7 +61,7 @@ impl Session {
         let mic = audio::open_mic(settings.mic_device.as_deref())?;
         let (system, warning) = match audio::open_system(&settings.system_audio) {
             Ok(s) => (s, None),
-            Err(e) => (None, Some(format!("Recording your microphone only: {e:#}"))),
+            Err(e) => (None, Some(crate::tr!("Recording your microphone only: {e:#}", "רק המיקרופון מוקלט: {e:#}"))),
         };
         let mut sources = vec![Source {
             speaker: Speaker::Me,

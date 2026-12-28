@@ -46,10 +46,14 @@ work but want to keep the data themselves. Hed has no server and no account:
   picks up the speakers, the duplicate is dropped.
 - **Live transcript** a few seconds behind the conversation, in 99 languages, detected
   automatically.
-- **Hebrew and English.** Choose "Hebrew or English (detects each call)" in Settings: each
-  call is detected as one or the other. Tick "Use ivrit.ai's Hebrew model" for much better
+- **Calls in Hebrew and English.** Choose "Hebrew or English (detects each call)" in Settings: each
+  call is detected as one or the other. Turn on ivrit.ai's Hebrew model for much better
   Hebrew from [ivrit.ai](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml); English
   calls keep the regular model. Hebrew shows right to left in notes and transcripts.
+- **A small window while you work.** Minimise Hed and a small bar stays over your other apps:
+  start a meeting, see that both sides are heard, open your notes, stop. Drag it by the dots.
+- **In English and Hebrew.** The whole app, laid out right to left in Hebrew. It starts in your
+  computer's language; Settings switches it.
 - **Ask** questions about any past meeting ("What did we decide about pricing?").
 - **Dictation anywhere.** Hold `Ctrl+Shift+Space` (macOS: `Control+Option+Space`), speak,
   let go, and the text is pasted. Tap once for hands-free and tap again to finish. Turn on
@@ -66,9 +70,9 @@ work but want to keep the data themselves. Hed has no server and no account:
   transcripts there as Google Docs, never the audio. There is no server in between.
   [How it works](docs/google-drive.md).
 
-| Live recording | Transcript |
+| During a call | Transcript |
 | --- | --- |
-| ![Recording with level meters](docs/images/recording.png) | ![Transcript with Me and Them](docs/images/transcript.png) |
+| ![Notes over a call, with the small bar under them](docs/images/recording.png) | ![Transcript with Me and Them](docs/images/transcript.png) |
 
 ## Download
 
@@ -126,8 +130,8 @@ Chromium. Hed has to be open. `hed detect` prints what it sees.
 | --- | --- |
 | Windows | Nothing: Hed records what the computer plays. |
 | macOS 14.6+ | Allow **System Audio Recording** when asked. |
-| Older macOS | Install a loopback driver such as BlackHole, and pick it in Settings > Computer audio. |
-| Linux | Pick the **Monitor of …** input of your speakers in Settings > Computer audio. |
+| Older macOS | Install a loopback driver such as BlackHole, and pick it in Settings > Recording. |
+| Linux | Pick the **Monitor of …** input of your speakers in Settings > Recording. |
 
 Headphones give the cleanest transcript. On macOS, dictation needs Hed allowed in
 Privacy & Security > Accessibility so it can paste. On Linux, the global shortcut needs X11.
@@ -181,7 +185,9 @@ call ┘                                                               │
 pauses, `src/transcribe.rs` runs Whisper on one background thread (dictation goes first),
 `src/drive.rs` copies transcripts to Google Drive, `src/llm.rs` talks to Ollama's API or any
 `/chat/completions` server, `src/calls/` notices online meetings, `src/dictation.rs` handles the
-shortcut and pasting, and `src/app.rs` is the window.
+shortcut and pasting. `src/app.rs` holds the app's state and `src/app/` draws it: the main window,
+the settings and the small bar, with the colours and controls in `src/ui.rs`. Interface texts are
+written in both languages side by side, `t("New meeting", "פגישה חדשה")` (`src/lang.rs`).
 
 ## Contributing
 
@@ -189,5 +195,5 @@ Bug reports, ideas and pull requests are welcome. Start with [CONTRIBUTING.md](C
 
 ## Licence
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The bundled Noto Sans Hebrew font is
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The bundled IBM Plex fonts are
 under the SIL Open Font License (`assets/fonts/OFL.txt`).

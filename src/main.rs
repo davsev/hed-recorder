@@ -8,7 +8,9 @@ mod calls;
 mod cli;
 mod dictation;
 mod drive;
+mod focus;
 mod fonts;
+mod lang;
 mod llm;
 mod markdown;
 mod models;
@@ -16,6 +18,7 @@ mod session;
 mod settings;
 mod store;
 mod transcribe;
+mod ui;
 
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -34,8 +37,10 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Hed")
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([720.0, 480.0]),
+            .with_inner_size([1200.0, 800.0])
+            .with_min_inner_size([760.0, 480.0])
+            // The small window has rounded corners, and all windows share one setup.
+            .with_transparent(true),
         ..Default::default()
     };
     eframe::run_native(

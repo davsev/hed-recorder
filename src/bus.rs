@@ -21,6 +21,8 @@ pub enum AppEvent {
         total: Option<u64>,
     },
     ModelReady(String),
+    /// The answer to "Test connection".
+    LlmTested(Result<(), String>),
     /// AI-written notes for a meeting.
     Enhanced {
         meeting_id: String,

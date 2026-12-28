@@ -121,7 +121,7 @@ pub fn open_mic(id: Option<&str>) -> anyhow::Result<Capture> {
         Some(id) => find_device(&host, id).or_else(|| host.default_input_device()),
         None => host.default_input_device(),
     }
-    .ok_or_else(|| anyhow!("No microphone found"))?;
+    .ok_or_else(|| anyhow!(crate::lang::t("No microphone found", "לא נמצא מיקרופון")))?;
     open(device, true)
 }
 
@@ -132,9 +132,12 @@ pub fn open_system(choice: &SystemAudio) -> anyhow::Result<Option<Capture>> {
         SystemAudio::Off => return Ok(None),
         SystemAudio::DefaultOutput => host
             .default_output_device()
-            .ok_or_else(|| anyhow!("No speaker or headphone output found"))?,
+            .ok_or_else(|| anyhow!(crate::lang::t("No speaker or headphone output found", "לא נמצאו רמקולים או אוזניות")))?,
         SystemAudio::Device(id) => find_device(&host, id).ok_or_else(|| {
-            anyhow!("The computer-audio device is gone; pick another in Settings")
+            anyhow!(crate::lang::t(
+                "The computer-audio device is gone; pick another in Settings",
+                "ההתקן של שמע המחשב לא נמצא. אפשר לבחור אחר בהגדרות",
+            ))
         })?,
     };
     let as_input = device.supports_input();
@@ -152,7 +155,7 @@ fn open(device: cpal::Device, as_input: bool) -> anyhow::Result<Capture> {
         // Recording an output device records what it plays (loopback).
         device.default_output_config()
     }
-    .with_context(|| format!("Can't read the settings of {device_name}"))?;
+    .with_context(|| crate::tr!("Can't read the settings of {device_name}", "לא ניתן לקרוא את ההגדרות של {device_name}"))?;
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
     let buffer = Arc::new(Mutex::new(Vec::new()));
@@ -180,10 +183,10 @@ fn open(device: cpal::Device, as_input: bool) -> anyhow::Result<Capture> {
             ));
         }
     }
-    .with_context(|| format!("Can't record from {device_name}"))?;
+    .with_context(|| crate::tr!("Can't record from {device_name}", "לא ניתן להקליט מ-{device_name}"))?;
     stream
         .play()
-        .with_context(|| format!("Can't start recording from {device_name}"))?;
+        .with_context(|| crate::tr!("Can't start recording from {device_name}", "לא ניתן להתחיל להקליט מ-{device_name}"))?;
     Ok(Capture {
         _stream: stream,
         buffer,

@@ -6,15 +6,15 @@ use std::path::PathBuf;
 use crate::bus::{AppEvent, Bus};
 use crate::settings::models_dir;
 
-/// (name, size on disk, what it's good for)
-pub const MODELS: &[(&str, &str, &str)] = &[
-    ("tiny", "75 MB", "fastest, rough"),
-    ("base", "142 MB", "fast, OK"),
-    ("small", "466 MB", "good balance (recommended)"),
-    ("medium", "1.5 GB", "better, slower"),
-    ("large-v3-turbo", "1.6 GB", "best, needs a fast computer"),
-    ("base.en", "142 MB", "English only, fast"),
-    ("small.en", "466 MB", "English only, good"),
+/// (name, size on disk, what it's good for in English and Hebrew)
+pub const MODELS: &[(&str, &str, &str, &str)] = &[
+    ("tiny", "75 MB", "Fastest, rough", "הכי מהיר, גס"),
+    ("base", "142 MB", "Fast, OK", "מהיר, סביר"),
+    ("small", "466 MB", "Good balance (recommended)", "איזון טוב (מומלץ)"),
+    ("medium", "1.5 GB", "Better, slower", "טוב יותר, איטי יותר"),
+    ("large-v3-turbo", "1.6 GB", "Best, needs a fast computer", "הכי מדויק, דורש מחשב מהיר"),
+    ("base.en", "142 MB", "English only, fast", "אנגלית בלבד, מהיר"),
+    ("small.en", "466 MB", "English only, good", "אנגלית בלבד, טוב"),
 ];
 
 /// ivrit.ai's Whisper large-v3-turbo, fine-tuned on Hebrew (Apache-2.0).
@@ -43,8 +43,9 @@ fn url(name: &str) -> String {
 pub fn download(name: String, bus: Bus) {
     std::thread::spawn(move || {
         if let Err(e) = download_blocking(&name, &bus) {
-            bus.send(AppEvent::Error(format!(
-                "Downloading the {name} model failed: {e}"
+            bus.send(AppEvent::Error(crate::tr!(
+                "Downloading the {name} model failed: {e}",
+                "הורדת המודל {name} נכשלה: {e}"
             )));
         } else {
             bus.send(AppEvent::ModelReady(name));

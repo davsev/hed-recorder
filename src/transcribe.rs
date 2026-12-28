@@ -134,7 +134,7 @@ impl Worker {
                     self.pending.fetch_sub(1, Ordering::Relaxed);
                     if self.pending.load(Ordering::Relaxed) == 0 {
                         self.bus
-                            .send(AppEvent::Status("Transcript up to date".into()));
+                            .send(AppEvent::Status(crate::lang::t("Transcript up to date", "התמליל מעודכן").into()));
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -167,8 +167,9 @@ impl Worker {
             Err(e) => {
                 if !self.warned_missing {
                     self.warned_missing = true;
-                    self.bus.send(AppEvent::Error(format!(
-                        "{e}. The audio is saved: use \"Transcribe again\" once it's fixed."
+                    self.bus.send(AppEvent::Error(crate::tr!(
+                        "{e}. The audio is saved: use \"Transcribe again\" once it's fixed.",
+                        "{e}. ההקלטה נשמרה: אפשר ללחוץ על \"תמלול מחדש\" אחרי שהבעיה תיפתר."
                     )));
                 }
             }
@@ -199,7 +200,7 @@ impl Worker {
             let ctx = ensure(&mut self.hebrew, path, &self.bus)?;
             return run(ctx, samples, "he", dictation);
         }
-        let (_, main) = self.main.as_ref().ok_or_else(|| anyhow!("The speech model isn't loaded"))?;
+        let (_, main) = self.main.as_ref().ok_or_else(|| anyhow!(crate::lang::t("The speech model isn't loaded", "מודל התמלול לא נטען")))?;
         run(main, samples, &language, dictation)
     }
 
@@ -246,7 +247,7 @@ impl Worker {
         *n += 1;
         let pick = candidates[best(sums)].to_string();
         if *n == LOCK_AFTER {
-            self.bus.send(AppEvent::Status(format!("This call is in {}", language_name(&pick))));
+            self.bus.send(AppEvent::Status(crate::tr!("This call is in {}", "השיחה ב{}", language_name(&pick))));
         }
         Ok(pick)
     }
@@ -261,11 +262,12 @@ fn ensure<'a>(
     if slot.as_ref().is_none_or(|(p, _)| p != path) {
         *slot = None;
         if !path.exists() {
-            return Err(anyhow!(
-                "The speech model isn't downloaded yet (Settings > Transcription)"
-            ));
+            return Err(anyhow!(crate::lang::t(
+                "The speech model isn't downloaded yet (Settings > Transcription)",
+                "מודל התמלול עוד לא הורד (הגדרות > תמלול)",
+            )));
         }
-        bus.send(AppEvent::Status("Loading the speech model…".into()));
+        bus.send(AppEvent::Status(crate::lang::t("Loading the speech model…", "טוען את מודל התמלול…").into()));
         let ctx = load(path)?;
         *slot = Some((path.to_path_buf(), ctx));
     }
@@ -317,8 +319,8 @@ fn best(scores: &[f32]) -> usize {
 
 fn language_name(code: &str) -> &str {
     match code {
-        "he" => "Hebrew",
-        "en" => "English",
+        "he" => crate::lang::t("Hebrew", "עברית"),
+        "en" => crate::lang::t("English", "אנגלית"),
         other => other,
     }
 }
@@ -382,7 +384,7 @@ pub fn run(
 /// Loads a model file for one-off use (the command line).
 pub fn load(path: &std::path::Path) -> anyhow::Result<WhisperContext> {
     WhisperContext::new_with_params(path, WhisperContextParameters::default())
-        .map_err(|e| anyhow!("Can't load the speech model {}: {e}", path.display()))
+        .map_err(|e| anyhow!(crate::tr!("Can't load the speech model: {e} ({})", "לא ניתן לטעון את מודל התמלול: {e} ({})", path.display())))
 }
 
 fn threads() -> i32 {

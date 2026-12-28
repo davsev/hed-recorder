@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Color32, FontId, Galley, Ui};
+use egui::{Align, Color32, Context, FontId, Galley, Ui};
 use unicode_bidi::BidiInfo;
 
 fn is_rtl_char(c: char) -> bool {
@@ -31,10 +31,15 @@ pub fn is_rtl(text: &str) -> bool {
 /// except that brackets inside right-to-left text are mirrored, so text field cursors
 /// still line up.
 pub fn visual(line: &str) -> String {
-    if !has_rtl(line) {
+    visual_in(line, is_rtl(line))
+}
+
+/// Like `visual`, in a paragraph that reads right to left or not whatever its first letter is.
+fn visual_in(line: &str, rtl: bool) -> String {
+    if !rtl && !has_rtl(line) {
         return line.to_string();
     }
-    let base = if is_rtl(line) { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
+    let base = if rtl { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
     let info = BidiInfo::new(line, Some(base));
     let Some(para) = info.paragraphs.first() else {
         return line.to_string();
@@ -48,6 +53,12 @@ pub fn visual(line: &str) -> String {
         .into_iter()
         .map(|i| if levels[i].is_rtl() { mirror(chars[i]) } else { chars[i] })
         .collect()
+}
+
+/// Isolates keep something like "1.6 GB" in one piece inside Hebrew. They have done their
+/// work once the line is in visual order.
+fn is_isolate(c: char) -> bool {
+    matches!(c, '\u{2066}'..='\u{2069}')
 }
 
 fn mirror(c: char) -> char {
@@ -67,12 +78,11 @@ fn mirror(c: char) -> char {
 }
 
 /// A layout job for text already in visual order.
-fn job(visual_text: &str, font: &FontId, color: Color32, wrap: f32, halign: Align) -> LayoutJob {
+fn job(visual_text: &str, format: &TextFormat, wrap: f32, halign: Align) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
     job.halign = halign;
     job.text = visual_text.to_string();
-    let format = TextFormat::simple(font.clone(), color);
     // `LayoutJob::append` would merge these, so sections are pushed by hand.
     let mut push = |range: std::ops::Range<usize>| {
         if !range.is_empty() {
@@ -92,16 +102,17 @@ fn job(visual_text: &str, font: &FontId, color: Color32, wrap: f32, halign: Alig
     job
 }
 
+fn format(font: FontId, color: Color32, line_height: Option<f32>) -> TextFormat {
+    TextFormat { line_height, ..TextFormat::simple(font, color) }
+}
+
 /// Splits a paragraph into lines that fit `width`, in logical order.
-fn wrap_lines(ui: &Ui, text: &str, font: &FontId, width: f32) -> Vec<String> {
-    let measure = |s: &str| {
-        ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x)
-    };
+fn wrap_lines(ctx: &Context, text: &str, font: &FontId, width: f32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split(' ') {
         let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        if !line.is_empty() && measure(&candidate) > width {
+        if !line.is_empty() && measure(ctx, &candidate, font) > width {
             lines.push(std::mem::take(&mut line));
             line = word.to_string();
         } else {
@@ -112,21 +123,66 @@ fn wrap_lines(ui: &Ui, text: &str, font: &FontId, width: f32) -> Vec<String> {
     lines
 }
 
-/// Shows text that may contain right-to-left parts: wrapped, in the right order, and
+/// How wide one line is.
+pub fn measure(ctx: &Context, text: &str, font: &FontId) -> f32 {
+    line(ctx, text, font.clone(), Color32::WHITE, None).size().x
+}
+
+/// One unwrapped line. `rtl` is the direction it reads in; `None` goes by its first letter.
+pub fn line(ctx: &Context, text: &str, font: FontId, color: Color32, rtl: Option<bool>) -> Arc<Galley> {
+    let mut shown = visual_in(text, rtl.unwrap_or_else(|| is_rtl(text)));
+    shown.retain(|c| !is_isolate(c));
+    ctx.fonts_mut(|f| f.layout_job(job(&shown, &format(font, color, None), f32::INFINITY, Align::LEFT)))
+}
+
+/// `text`, cut with "…" at its end (the left end in Hebrew) when it's wider than `width`.
+pub fn fit(ctx: &Context, text: &str, font: &FontId, width: f32) -> String {
+    let text = text.lines().next().unwrap_or("");
+    if measure(ctx, text, font) <= width {
+        return text.to_string();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let fits = ends.partition_point(|&i| measure(ctx, &format!("{}…", &text[..i]), font) <= width);
+    format!("{}…", text[..ends[fits.saturating_sub(1)]].trim_end())
+}
+
+/// Wrapped text in the interface's own direction.
+pub fn paragraph(ui: &mut Ui, text: &str, font: FontId, color: Color32, rtl: bool) {
+    let height = (font.size * 1.5).round();
+    let width = ui.available_width().max(50.0);
+    let lines: Vec<String> =
+        text.split('\n').flat_map(|p| wrap_lines(ui.ctx(), p, &font, width)).collect();
+    let size = egui::vec2(width, height * lines.len() as f32);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    for (i, l) in lines.iter().enumerate() {
+        let galley = line(ui.ctx(), l, font.clone(), color, Some(rtl));
+        let x = if rtl { rect.right() - galley.size().x } else { rect.left() };
+        let y = rect.top() + height * i as f32 + (height - galley.size().y) / 2.0;
+        ui.painter().galley(egui::pos2(x, y), galley, color);
+    }
+}
+
+/// Shows text a person wrote or said: selectable, wrapped, in the right order, and
 /// right-aligned when the paragraph is right to left.
 pub fn label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
+    let height = Some((font.size * 1.5).round());
+    let format = format(font.clone(), color, height);
     if !has_rtl(text) {
-        ui.label(egui::RichText::new(text).font(font).color(color));
+        let mut job = LayoutJob::single_section(text.to_string(), format);
+        job.wrap.max_width = ui.available_width();
+        ui.with_layout(egui::Layout::top_down(Align::LEFT), |ui| ui.label(job));
         return;
     }
     let width = ui.available_width().max(50.0);
     ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
         for paragraph in text.split('\n') {
             let rtl = is_rtl(paragraph);
             let align = if rtl { Align::RIGHT } else { Align::LEFT };
-            for line in wrap_lines(ui, paragraph, &font, width) {
-                let galley = ui.fonts_mut(|f| f.layout_job(job(&visual(&line), &font, color, f32::INFINITY, Align::LEFT)));
+            for line in wrap_lines(ui.ctx(), paragraph, &font, width) {
+                let shown = visual_in(&line, rtl);
+                let galley = ui.fonts_mut(|f| f.layout_job(job(&shown, &format, f32::INFINITY, Align::LEFT)));
                 ui.with_layout(egui::Layout::top_down(align), |ui| {
                     ui.add(egui::Label::new(galley).extend());
                 });
@@ -135,24 +191,16 @@ pub fn label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
     });
 }
 
-/// One unwrapped line as a layout job, for widgets that take one (labels, buttons).
-pub fn rich(text: &str, font: FontId, color: Color32) -> LayoutJob {
-    job(&visual(text), &font, color, f32::INFINITY, Align::LEFT)
-}
-
-/// One unwrapped line in visual order, for places that lay out a row themselves.
-pub fn line(ui: &Ui, text: &str, font: FontId, color: Color32) -> Arc<Galley> {
-    ui.fonts_mut(|f| f.layout_job(job(&visual(text), &font, color, f32::INFINITY, Align::LEFT)))
-}
-
-/// Where a text field should put its text: on the right when it reads right to left.
+/// Where a text field should put its text: on the right when it reads right to left. An
+/// empty field follows the interface.
 pub fn field_align(text: &str) -> egui::Align2 {
-    if is_rtl(text) { egui::Align2::RIGHT_TOP } else { egui::Align2::LEFT_TOP }
+    let rtl = if text.trim().is_empty() { crate::lang::rtl() } else { is_rtl(text) };
+    if rtl { egui::Align2::RIGHT_TOP } else { egui::Align2::LEFT_TOP }
 }
 
 /// A layouter for text fields: shows each line in visual order, right-aligned when the
 /// field's text reads right to left. The cursor follows logical order.
-pub fn layouter(font: FontId) -> impl FnMut(&Ui, &dyn egui::TextBuffer, f32) -> Arc<Galley> {
+pub fn layouter(font: FontId, line_height: Option<f32>) -> impl FnMut(&Ui, &dyn egui::TextBuffer, f32) -> Arc<Galley> {
     move |ui, buf, wrap| {
         let text = buf.as_str();
         let color = ui.visuals().text_color();
@@ -163,7 +211,8 @@ pub fn layouter(font: FontId) -> impl FnMut(&Ui, &dyn egui::TextBuffer, f32) -> 
         };
         // Right-aligning needs a finite width; single-line fields use `TextEdit::horizontal_align`.
         let align = if is_rtl(text) && wrap.is_finite() { Align::RIGHT } else { Align::LEFT };
-        ui.fonts_mut(|f| f.layout_job(job(&shown, &font, color, wrap, align)))
+        let format = format(font.clone(), color, line_height);
+        ui.fonts_mut(|f| f.layout_job(job(&shown, &format, wrap, align)))
     }
 }
 
@@ -200,5 +249,13 @@ mod tests {
     fn plain_english_is_untouched() {
         assert_eq!(visual("Hello, world."), "Hello, world.");
         assert!(!is_rtl("Hello שלום") && is_rtl("שלום Hello"));
+    }
+
+    #[test]
+    fn interface_text_keeps_its_direction_whatever_it_starts_with() {
+        assert!(visual_in("Hed ישאל", true).ends_with("Hed"));
+        // Without the isolate this would read "GB 1.6".
+        let v = visual_in("הורדה של \u{2066}1.6 GB\u{2069}.", true);
+        assert!(v.contains("1.6 GB"), "{v}");
     }
 }
