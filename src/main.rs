@@ -12,6 +12,7 @@ mod focus;
 mod fonts;
 mod lang;
 mod llm;
+mod local_ai;
 mod markdown;
 mod models;
 mod session;
@@ -26,7 +27,9 @@ fn main() -> eframe::Result {
     whisper_rs::install_logging_hooks();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
-        std::process::exit(match cli::run(&args) {
+        let result = cli::run(&args);
+        local_ai::stop();
+        std::process::exit(match result {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("hed: {e:#}");

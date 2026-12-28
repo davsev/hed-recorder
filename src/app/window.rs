@@ -365,8 +365,9 @@ impl HedApp {
                 }
                 ui.add_space(6.0);
                 ui::wrapped(ui, 44.0, |ui| {
-                    if !recording {
-                        let written = self.meetings[idx].enhanced.is_some();
+                    let written = self.meetings[idx].enhanced.is_some();
+                    // An empty summary tab has this button itself.
+                    if !recording && (written || self.tab != Tab::Summary) {
                         let label = write_label(writing, written);
                         let kind = if written {
                             Kind::Outline
@@ -425,7 +426,7 @@ impl HedApp {
                 changed |= self.filing_row(ui, idx);
                 self.pending_line(ui);
                 ui.add_space(4.0);
-                let mut tabs = meeting_tabs(&self.meetings[idx]);
+                let mut tabs = meeting_tabs(recording);
                 tabs.push((Tab::Ask, t("Ask", "שאלות").into()));
                 if self.tab == Tab::Summary && tabs[0].0 != Tab::Summary {
                     self.tab = Tab::Notes;
@@ -635,10 +636,19 @@ impl HedApp {
     /// The AI's summary. With `editable`, its text can be changed.
     pub(super) fn summary_tab(&mut self, ui: &mut egui::Ui, idx: usize, editable: bool) -> bool {
         let mut changed = false;
+        let id = self.meetings[idx].id.clone();
+        let mut again = false;
+        let error = self.summary_errors.get(&id).cloned();
         let Some(text) = self.meetings[idx].enhanced.as_mut() else {
+            scroll(ui, false, |ui| self.no_summary(ui, idx));
             return false;
         };
         scroll(ui, false, |ui| {
+            if let Some(e) = &error {
+                ui::para(ui, e, 14.0, ui::ORANGE);
+                again = small_button(ui, t("Try again", "ניסיון נוסף")).clicked();
+                ui.add_space(8.0);
+            }
             if editable {
                 let label = if self.edit_notes {
                     t("Done editing", "סיום עריכה")
@@ -655,7 +665,171 @@ impl HedApp {
                 changed |= crate::markdown::show(ui, text);
             }
         });
+        if again {
+            self.write_notes(&id);
+        }
         changed
+    }
+
+    /// Why there is no summary, and the button that gets one.
+    fn no_summary(&mut self, ui: &mut egui::Ui, idx: usize) {
+        let m = &self.meetings[idx];
+        let id = m.id.clone();
+        if self.writing_notes.contains(&id) {
+            ui::text(
+                ui,
+                t("Writing the summary…", "כותב את הסיכום…"),
+                font(18.0, Weight::Medium),
+                ui::TEXT,
+            );
+            ui::para(ui, &self.written_with(), 15.0, ui::MUTED);
+            if self.settings.built_in_ai().is_some() {
+                ui::para(
+                    ui,
+                    t(
+                        "A long meeting can take a few minutes. You can keep working.",
+                        "בפגישה ארוכה זה יכול לקחת כמה דקות. אפשר להמשיך לעבוד בינתיים.",
+                    ),
+                    15.0,
+                    ui::MUTED,
+                );
+            }
+            return;
+        }
+        if m.transcript.is_empty() && m.notes.trim().is_empty() {
+            let text = if self.transcriber.pending() > 0 {
+                t(
+                    "The summary can be written once the transcript is finished.",
+                    "אפשר לכתוב את הסיכום אחרי שהתמלול יסתיים.",
+                )
+            } else {
+                t(
+                    "There is no transcript and there are no notes to summarise. If the meeting was recorded, press Transcribe again.",
+                    "אין תמליל ואין הערות לסכם. אם הפגישה הוקלטה, לוחצים על תמלול מחדש.",
+                )
+            };
+            ui::para(ui, text, 16.0, ui::MUTED);
+            return;
+        }
+        let error = self.summary_errors.get(&id).cloned();
+        if let Some(e) = &error {
+            ui::para(ui, e, 15.0, ui::ORANGE);
+            ui.add_space(4.0);
+        } else {
+            ui::text(
+                ui,
+                t("No summary yet", "עוד אין סיכום"),
+                font(18.0, Weight::Medium),
+                ui::TEXT,
+            );
+        }
+        if self.missing_ai().is_some() {
+            self.ai_download_control(ui, Some(&id));
+            return;
+        }
+        ui::para(ui, &self.written_with(), 15.0, ui::MUTED);
+        ui.add_space(4.0);
+        let label = if error.is_some() {
+            t("Try again", "ניסיון נוסף")
+        } else {
+            write_label(false, false)
+        };
+        let ready = self.transcriber.pending() == 0;
+        if ui::button_with(ui, None, label, Kind::Primary, ready, 44.0).clicked() {
+            self.write_notes(&id);
+        }
+        if error.is_some() && self.settings.built_in_ai().is_none() {
+            ui.add_space(12.0);
+            ui::para(
+                ui,
+                t(
+                    "Or use the AI built into Hed. It's free and runs on your computer, with nothing else to install.",
+                    "אפשר גם להשתמש ב-AI המובנה ב-Hed. הוא בחינם ורץ על המחשב שלך, בלי להתקין שום דבר נוסף.",
+                ),
+                15.0,
+                ui::SOFT,
+            );
+            let label = t("Use Hed's own AI", "מעבר ל-AI של Hed");
+            if ui::button(ui, label, Kind::Outline).clicked() {
+                self.set_up_ai(Some(&id));
+            }
+        }
+    }
+
+    /// The button that downloads the built-in AI, or how far the download is. With `write`,
+    /// that meeting's summary is written when it's done.
+    pub(super) fn ai_download_control(&mut self, ui: &mut egui::Ui, write: Option<&str>) {
+        let Some(model) = self.missing_ai() else {
+            return;
+        };
+        if let Some(d) = self.ai_download.as_ref().filter(|d| d.id == model.id) {
+            let done = d.done;
+            ui::progress(ui, done as f32 / model.bytes as f32);
+            let gb = format!("{:.1}", done as f64 / 1e9);
+            let size = model.size();
+            ui::help(
+                ui,
+                &if done >= model.bytes {
+                    t("Checking the download", "בודק את ההורדה").to_string()
+                } else {
+                    tr!(
+                        "Downloading the AI: {gb} of {size}",
+                        "מוריד את ה-AI: \u{2066}{gb}\u{2069} מתוך \u{2066}{size}\u{2069}"
+                    )
+                },
+            );
+            if let Some(id) = write {
+                if self.write_after.contains(id) {
+                    ui::help(
+                        ui,
+                        t(
+                            "The summary will be written by itself when it's done.",
+                            "הסיכום ייכתב לבד כשההורדה תסתיים.",
+                        ),
+                    );
+                } else {
+                    let label = t("Write the summary when it's done", "לכתוב את הסיכום כשתסתיים");
+                    if ui::button(ui, label, Kind::Primary).clicked() {
+                        self.write_after.insert(id.to_string());
+                    }
+                }
+            }
+            if ui::button(ui, t("Stop the download", "עצירת ההורדה"), Kind::Ghost).clicked() {
+                self.stop_ai_download();
+            }
+            return;
+        }
+        if let Some(e) = &self.ai_error {
+            ui::para(
+                ui,
+                &tr!(
+                    "The download stopped: {e}. It will go on from the same place.",
+                    "ההורדה נעצרה: {e}. היא תמשיך מאותו מקום."
+                ),
+                15.0,
+                ui::ORANGE,
+            );
+        }
+        ui::para(
+            ui,
+            &tr!(
+                "Summaries are written by an AI on your computer. It's free, and it needs one download of {}.",
+                "הסיכום נכתב על ידי AI שרץ על המחשב שלך. זה בחינם, וצריך הורדה אחת של \u{2066}{}\u{2069}.",
+                model.size()
+            ),
+            15.0,
+            ui::MUTED,
+        );
+        ui.add_space(4.0);
+        let label = if write.is_some() {
+            t("Download and write the summary", "הורדה וכתיבת הסיכום")
+        } else {
+            t("Download the AI", "הורדת ה-AI")
+        };
+        let idle = self.ai_download.is_none();
+        if ui::button_with(ui, None, label, Kind::Primary, idle, 44.0).clicked() {
+            self.set_up_ai(write);
+        }
     }
 
     /// Returns true when the person asked a question.
@@ -703,9 +877,9 @@ pub(super) fn write_label(writing: bool, written: bool) -> &'static str {
     }
 }
 
-pub(super) fn meeting_tabs(m: &Meeting) -> Vec<(Tab, String)> {
+pub(super) fn meeting_tabs(recording: bool) -> Vec<(Tab, String)> {
     let mut tabs = Vec::new();
-    if m.enhanced.is_some() {
+    if !recording {
         tabs.push((Tab::Summary, t("Summary", "סיכום").into()));
     }
     tabs.push((Tab::Notes, t("My notes", "ההערות שלי").into()));

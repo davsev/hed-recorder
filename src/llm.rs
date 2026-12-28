@@ -1,4 +1,4 @@
-//! Notes and answers from a language model: a local Ollama by default, or any
+//! Notes and answers from a language model: the one built into Hed by default, Ollama, or any
 //! OpenAI-compatible server.
 
 use std::time::Duration;
@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context as _, anyhow};
 use serde_json::{Value, json};
 
+use crate::local_ai;
 use crate::settings::Settings;
 use crate::store::Meeting;
 
@@ -18,6 +19,13 @@ pub struct LlmConfig {
 
 impl From<&Settings> for LlmConfig {
     fn from(s: &Settings) -> Self {
+        if let Some(model) = s.built_in_ai() {
+            return Self {
+                base_url: local_ai::ADDRESS.into(),
+                model: model.id.into(),
+                api_key: String::new(),
+            };
+        }
         Self {
             base_url: s.llm_base_url.trim().trim_end_matches('/').to_string(),
             model: s.llm_model.trim().to_string(),
@@ -45,6 +53,9 @@ pub fn chat(cfg: &LlmConfig, system: &str, user: &str) -> anyhow::Result<String>
         "Set the AI server address in Settings"
     );
     anyhow::ensure!(!cfg.model.is_empty(), "Set the AI model name in Settings");
+    if cfg.base_url == local_ai::ADDRESS {
+        return built_in(cfg, system, user);
+    }
     let messages = json!([
         {"role": "system", "content": system},
         {"role": "user", "content": user},
@@ -68,7 +79,7 @@ pub fn chat(cfg: &LlmConfig, system: &str, user: &str) -> anyhow::Result<String>
     if !cfg.api_key.is_empty() {
         req = req.header("Authorization", &format!("Bearer {}", cfg.api_key));
     }
-    let mut resp = req.send_json(&body).map_err(|e| {
+    let resp = req.send_json(&body).map_err(|e| {
         if is_ollama(&cfg.base_url) {
             anyhow!(crate::tr!(
                 "Can't reach Ollama at {} ({e}). Install it from ollama.com and run `ollama pull {}`",
@@ -80,6 +91,69 @@ pub fn chat(cfg: &LlmConfig, system: &str, user: &str) -> anyhow::Result<String>
             anyhow!(crate::tr!("Can't reach the AI server at {} ({e})", "אין תשובה משרת ה-AI בכתובת {} ({e})", cfg.base_url))
         }
     })?;
+    reply(resp)
+}
+
+/// Asks the built-in AI, starting it first if needed.
+fn built_in(cfg: &LlmConfig, system: &str, user: &str) -> anyhow::Result<String> {
+    let (address, key) = local_ai::start(&cfg.model)?;
+    // Without a graphics card, a long meeting takes a while.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(3600)))
+        .http_status_as_error(false)
+        .proxy(None)
+        .build()
+        .into();
+    let key = format!("Bearer {key}");
+    let user = fit_tokens(user, local_ai::CONTEXT - REPLY - 1024, |text| {
+        let mut resp = agent
+            .post(&format!("{address}/tokenize"))
+            .header("Authorization", &key)
+            .send_json(json!({"content": text}))?;
+        let v: Value = resp.body_mut().with_config().limit(1 << 28).read_json()?;
+        v["tokens"].as_array().map(Vec::len).context("no tokens")
+    })?;
+    let messages = json!([
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]);
+    let resp = agent
+        .post(&format!("{address}/v1/chat/completions"))
+        .header("Authorization", &key)
+        .send_json(json!({"messages": messages, "temperature": 0.3, "max_tokens": REPLY}))
+        .map_err(|e| {
+            anyhow!(crate::tr!(
+                "The built-in AI stopped ({e})",
+                "ה-AI המובנה נעצר ({e})"
+            ))
+        })?;
+    reply(resp)
+}
+
+/// The longest reply asked of the built-in AI, in tokens.
+const REPLY: usize = 4096;
+
+/// Cuts the middle out of `text` until it is at most `max` tokens. Hebrew takes more tokens for
+/// the same length than English, so characters don't tell.
+fn fit_tokens(
+    text: &str,
+    max: usize,
+    count: impl Fn(&str) -> anyhow::Result<usize>,
+) -> anyhow::Result<String> {
+    let mut out = text.to_string();
+    let mut chars = text.chars().count();
+    loop {
+        let tokens = count(&out)?;
+        if tokens <= max {
+            return Ok(out);
+        }
+        chars = (chars * max / tokens) * 95 / 100;
+        out = fit(text, chars);
+    }
+}
+
+/// The text of a server's answer, or what it says went wrong.
+fn reply(mut resp: ureq::http::Response<ureq::Body>) -> anyhow::Result<String> {
     let status = resp.status();
     let text = resp
         .body_mut()
@@ -133,14 +207,27 @@ fn fit(text: &str, max_chars: usize) -> String {
 }
 
 const NOTES_SYSTEM: &str = "You turn meeting transcripts into clear, faithful notes. \
-Write in the same language the meeting was held in. Use only what the transcript and the \
+Use only what the transcript and the \
 person's own notes say; never invent names, numbers or commitments. The person's own notes \
 show what mattered to them: keep every point they wrote and expand it with detail from the \
 transcript. \"Me\" in the transcript is the person; \"Them\" is everyone else on the call.\n\n\
 Answer in Markdown with these sections, leaving out any that would be empty:\n\
 ## Summary (2-4 sentences)\n## Key points (bullets, grouped by topic with ### headings when \
 there are several topics)\n## Decisions\n## Action items (- [ ] owner: task, due date if said)\n\
-## Open questions\n\nStart directly with the first heading.";
+## Open questions\n\nGive every action item the name of the person who took it or was asked to do it. \
+Start directly with the first heading.";
+
+/// Small models drift into English unless they are told the language by name, headings too.
+fn language_rule(text: &str) -> &'static str {
+    let hebrew = text.chars().filter(|c| ('א'..='ת').contains(c)).count();
+    let latin = text.chars().filter(char::is_ascii_alphabetic).count();
+    if hebrew > latin {
+        "Write everything in Hebrew, the headings too: ## סיכום, ## נקודות עיקריות, ## החלטות, \
+## משימות, ## שאלות פתוחות."
+    } else {
+        "Write everything in the language of the transcript, the headings too."
+    }
+}
 
 pub fn enhance(cfg: &LlmConfig, meeting: &Meeting) -> anyhow::Result<String> {
     let transcript = meeting.transcript_text();
@@ -148,8 +235,13 @@ pub fn enhance(cfg: &LlmConfig, meeting: &Meeting) -> anyhow::Result<String> {
         !transcript.trim().is_empty() || !meeting.notes.trim().is_empty(),
         "There's nothing to write notes from yet: no transcript and no notes"
     );
+    let language = language_rule(if transcript.trim().is_empty() {
+        &meeting.notes
+    } else {
+        &transcript
+    });
     let user = format!(
-        "Meeting: {}\nDate: {}\n\nMy notes:\n{}\n\nTranscript:\n{}",
+        "Meeting: {}\nDate: {}\n\nMy notes:\n{}\n\nTranscript:\n{}\n\nNow write the notes. {language}",
         meeting.title,
         meeting.created.format("%Y-%m-%d %H:%M"),
         if meeting.notes.trim().is_empty() {
@@ -159,7 +251,7 @@ pub fn enhance(cfg: &LlmConfig, meeting: &Meeting) -> anyhow::Result<String> {
         },
         fit(&transcript, 100_000),
     );
-    chat(cfg, NOTES_SYSTEM, &user)
+    chat(cfg, &format!("{NOTES_SYSTEM} {language}"), &user)
 }
 
 pub fn answer(cfg: &LlmConfig, meeting: &Meeting, question: &str) -> anyhow::Result<String> {
@@ -196,6 +288,23 @@ mod tests {
             "\n## Summary"
         );
         assert_eq!(strip_thinking("ok <think>never closed"), "ok ");
+    }
+
+    #[test]
+    fn text_is_cut_to_what_the_model_holds() {
+        let words = |text: &str| Ok(text.split_whitespace().count());
+        let short = "a few words";
+        assert_eq!(fit_tokens(short, 3, words).unwrap(), short);
+        let long = format!("START {} END", "מילה ".repeat(5000));
+        let out = fit_tokens(&long, 100, words).unwrap();
+        assert!(out.starts_with("START") && out.ends_with("END"));
+        assert!((50..=100).contains(&words(&out).unwrap()));
+    }
+
+    #[test]
+    fn a_hebrew_meeting_gets_hebrew_notes() {
+        assert!(language_rule("אז נעבור ל-Google Ads ביום חמישי").contains("Hebrew"));
+        assert!(!language_rule("We'll ask נועה about the budget").contains("Hebrew"));
     }
 
     #[test]

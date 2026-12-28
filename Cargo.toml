@@ -1,6 +1,6 @@
 [package]
 name = "hed"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "A free, local-first meeting recorder and dictation app: record, transcribe on your own computer, and get clean notes."
@@ -31,6 +31,7 @@ getrandom = "0.4"
 base64 = "0.23.1"
 rfd = "0.17"
 sys-locale = "0.3"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Apple GPU acceleration for transcription.

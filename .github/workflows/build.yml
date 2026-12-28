@@ -37,6 +37,14 @@ jobs:
             libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libxdo-dev libxtst-dev
       - name: Test
         run: cargo test --release
+      - name: Built-in AI (cache)
+        uses: actions/cache@v4
+        with:
+          path: target/ai
+          key: ai-${{ matrix.name }}-${{ hashFiles('packaging/llama-server.sh') }}
+      - name: Built-in AI
+        shell: bash
+        run: packaging/llama-server.sh
       - name: Build
         run: cargo build --release
         env:
@@ -45,7 +53,7 @@ jobs:
           HED_GOOGLE_CLIENT_SECRET: ${{ secrets.HED_GOOGLE_CLIENT_SECRET }}
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: tar -czf hed-${{ matrix.name }}.tar.gz -C target/release hed
+        run: tar -czf hed-${{ matrix.name }}.tar.gz -C target/release hed llama-server llama.cpp-LICENSE.txt
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -59,7 +67,7 @@ jobs:
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path target/release/hed.exe -DestinationPath hed-${{ matrix.name }}.zip
+        run: Compress-Archive -Path target/release/hed.exe, target/release/llama-server.exe, target/release/llama.cpp-LICENSE.txt -DestinationPath hed-${{ matrix.name }}.zip
       - uses: actions/upload-artifact@v4
         with:
           name: hed-${{ matrix.name }}

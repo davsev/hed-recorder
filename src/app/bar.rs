@@ -663,7 +663,7 @@ impl HedApp {
             });
         });
 
-        let tabs = meeting_tabs(&self.meetings[idx]);
+        let tabs = meeting_tabs(self.session.as_ref().is_some_and(|s| s.meeting_id == id));
         if !tabs.iter().any(|(tab, _)| *tab == self.bar.tab) {
             self.bar.tab = Tab::Notes;
         }
@@ -720,8 +720,10 @@ impl HedApp {
                 };
                 // Writing before the transcript is finished would leave out the end of the talk.
                 let ready = !writing && pending == 0;
-                if ui::button_with(ui, None, write_label(writing, written), kind, ready, 48.0)
-                    .clicked()
+                // An empty summary tab has this button itself.
+                if (written || self.bar.tab != Tab::Summary)
+                    && ui::button_with(ui, None, write_label(writing, written), kind, ready, 48.0)
+                        .clicked()
                 {
                     self.write_notes(&id);
                 }
