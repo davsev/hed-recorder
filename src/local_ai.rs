@@ -290,6 +290,7 @@ pub fn start(model: &str) -> anyhow::Result<(String, String)> {
 
 fn launch(model: &'static Model) -> anyhow::Result<Server> {
     let program = program()?;
+    end_leftovers(&program);
     // A free port: the system picks one, and the AI takes it over.
     let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     let mut secret = [0u8; 24];
@@ -354,6 +355,29 @@ fn launch(model: &'static Model) -> anyhow::Result<Server> {
 fn end(mut server: Server) {
     let _ = server.child.kill();
     let _ = server.child.wait();
+}
+
+/// Ends servers left behind by a Hed that crashed or was forced to quit.
+fn end_leftovers(program: &Path) {
+    let Ok(hed) = std::env::current_exe() else {
+        return;
+    };
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always),
+    );
+    for process in system.processes().values() {
+        let parent = process.parent().and_then(|id| system.process(id));
+        // Threads are listed on Linux too, and share their process's program.
+        if process.thread_kind().is_none()
+            && process.exe() == Some(program)
+            && parent.and_then(|p| p.exe()) != Some(&hed)
+        {
+            process.kill();
+        }
+    }
 }
 
 /// Stops the AI, when Hed closes.
