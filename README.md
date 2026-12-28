@@ -91,9 +91,11 @@ first time you open it.
 **Mac**
 
 1. Open the `.dmg` and drag Hed to Applications.
-2. Open Hed. macOS says it can't verify the app. Press **Done**, not *Move to Trash*.
+2. Open Hed. macOS says *"Hed" Not Opened*. Press **Done**, not *Move to Trash*. The
+   message closes and Hed stays closed: that is expected, step 3 opens it.
 3. Go to **System Settings > Privacy & Security**, scroll down to the message about Hed, and
-   press **Open Anyway**. Confirm with your password. You only do this once per download.
+   press **Open Anyway**. Confirm with your password, and Hed opens. You only do this once per
+   download.
 
 **Windows:** unzip and open `hed.exe`. If SmartScreen appears, press **More info > Run anyway**.
 

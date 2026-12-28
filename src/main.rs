@@ -21,6 +21,14 @@ mod store;
 mod transcribe;
 mod ui;
 
+/// The icon of the window and the taskbar. A Mac takes it from Hed.app instead.
+fn icon() -> egui::IconData {
+    if cfg!(target_os = "macos") {
+        return egui::IconData::default();
+    }
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/hed.png")).unwrap_or_default()
+}
+
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     // Route whisper.cpp's own messages through `log` instead of printing them.
@@ -40,6 +48,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Hed")
+            .with_icon(icon())
             .with_inner_size([1200.0, 800.0])
             .with_min_inner_size([760.0, 480.0])
             // The small window has rounded corners, and all windows share one setup.
