@@ -53,6 +53,7 @@ const THEM: Color32 = Color32::from_rgb(0xc0, 0x84, 0x2c);
 
 const LANGUAGES: &[(&str, &str)] = &[
     ("auto", "Detect automatically"),
+    ("he,en", "Hebrew or English (detects each call)"),
     ("en", "English"),
     ("es", "Spanish"),
     ("pt", "Portuguese"),
@@ -104,6 +105,7 @@ pub struct HedApp {
 
 impl HedApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        crate::fonts::install(&cc.egui_ctx);
         let settings = Settings::load();
         let (tx, rx) = channel();
         let bus = Bus::new(tx, cc.egui_ctx.clone());
@@ -581,16 +583,9 @@ impl HedApp {
                     }
                     let selected = self.view == View::Meeting(m.id.clone());
                     let recording = self.session.as_ref().is_some_and(|s| s.meeting_id == m.id);
-                    let title = if recording {
-                        format!("⏺ {}", m.title)
-                    } else {
-                        m.title.clone()
-                    };
-                    let text = RichText::new(title).color(if recording {
-                        RED
-                    } else {
-                        ui.visuals().text_color()
-                    });
+                    let title = if recording { format!("⏺ {}", m.title) } else { m.title.clone() };
+                    let color = if recording { RED } else { ui.visuals().text_color() };
+                    let text = crate::bidi::rich(&title, egui::TextStyle::Button.resolve(ui.style()), color);
                     let r = ui
                         .with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                             ui.selectable_label(selected, text)
@@ -686,7 +681,8 @@ impl HedApp {
                         if ui.small_button("Copy").clicked() {
                             ui.ctx().copy_text(t.clone());
                         }
-                        ui.label(t);
+                        let body = egui::TextStyle::Body.resolve(ui.style());
+                        ui.label(crate::bidi::line(ui, t, body, ui.visuals().text_color()));
                     });
                 }
             }
@@ -706,8 +702,12 @@ impl HedApp {
         let mut action: Option<&'static str> = None;
         {
             let m = &mut self.meetings[idx];
+            let mut heading = crate::bidi::layouter(egui::TextStyle::Heading.resolve(ui.style()));
+            let title_align = crate::bidi::field_align(&m.title);
             let title = egui::TextEdit::singleline(&mut m.title)
+                .align(title_align)
                 .font(egui::TextStyle::Heading)
+                .layouter(&mut heading)
                 .frame(egui::Frame::NONE)
                 .desired_width(f32::INFINITY);
             changed |= ui.add(title).changed();
@@ -853,8 +853,10 @@ impl HedApp {
                     }
                 });
                 if self.edit_notes {
+                    let mut lay = crate::bidi::layouter(egui::TextStyle::Body.resolve(ui.style()));
+                    let align = crate::bidi::field_align(enhanced);
                     changed |= ui
-                        .add(egui::TextEdit::multiline(enhanced).desired_width(f32::INFINITY).desired_rows(18))
+                        .add(egui::TextEdit::multiline(enhanced).layouter(&mut lay).align(align).desired_width(f32::INFINITY).desired_rows(18))
                         .changed();
                 } else {
                     changed |= crate::markdown::show(ui, enhanced);
@@ -870,8 +872,10 @@ impl HedApp {
             } else {
                 "Your notes"
             };
+            let mut lay = crate::bidi::layouter(egui::TextStyle::Body.resolve(ui.style()));
+            let align = crate::bidi::field_align(&m.notes);
             changed |= ui
-                .add(egui::TextEdit::multiline(&mut m.notes).hint_text(hint).desired_width(f32::INFINITY).desired_rows(16))
+                .add(egui::TextEdit::multiline(&mut m.notes).layouter(&mut lay).align(align).hint_text(hint).desired_width(f32::INFINITY).desired_rows(16))
                 .changed();
         });
         changed
@@ -882,9 +886,13 @@ impl HedApp {
         let m = &self.meetings[idx];
         let busy = self.asking.contains(&m.id);
         let mut asked = false;
+        let mut lay = crate::bidi::layouter(egui::TextStyle::Body.resolve(ui.style()));
+        let q_align = crate::bidi::field_align(&self.question);
         ui.horizontal(|ui| {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.question)
+                    .layouter(&mut lay)
+                    .align(q_align)
                     .hint_text("Ask about this meeting: \"What did we decide about the budget?\"")
                     .desired_width(ui.available_width() - 80.0),
             );
@@ -899,9 +907,10 @@ impl HedApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let body = egui::TextStyle::Body.resolve(ui.style());
                 for (q, a) in m.qa.iter().rev() {
-                    ui.label(RichText::new(q).strong());
-                    ui.label(a);
+                    crate::bidi::label(ui, q, body.clone(), ui.visuals().strong_text_color());
+                    crate::bidi::label(ui, a, body.clone(), ui.visuals().text_color());
                     ui.separator();
                 }
             });
@@ -1019,6 +1028,22 @@ impl HedApp {
                 });
                 if self.settings.whisper_model.ends_with(".en") && self.settings.language != "en" && self.settings.language != "auto" {
                     ui.label(RichText::new("English-only models can't transcribe other languages.").small().color(RED));
+                }
+                if self.settings.language.split(',').any(|l| l == "he") {
+                    changed |= ui
+                        .checkbox(
+                            &mut self.settings.hebrew_model,
+                            format!("Use ivrit.ai's Hebrew model for Hebrew speech ({}, much better Hebrew)", models::HEBREW_SIZE),
+                        )
+                        .changed();
+                    if self.settings.hebrew_model && !models::is_downloaded(models::HEBREW) {
+                        if self.download.is_none() && ui.button("Download the Hebrew model").clicked() {
+                            self.download = Some((models::HEBREW.to_string(), 0, None));
+                            models::download(models::HEBREW.to_string(), self.bus.clone());
+                        }
+                    } else if self.settings.hebrew_model {
+                        ui.label(RichText::new("✔ Hebrew model is downloaded; English keeps the model above").small().color(ACCENT));
+                    }
                 }
             });
 
@@ -1171,7 +1196,9 @@ fn transcript_tab(ui: &mut egui::Ui, m: &Meeting) {
         .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show(ui, |ui| {
+            let body = egui::TextStyle::Body.resolve(ui.style());
             for s in store::clean_transcript(&m.transcript) {
+                let rtl = crate::bidi::has_rtl(&s.text);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(store::fmt_ms(s.start_ms))
@@ -1181,8 +1208,13 @@ fn transcript_tab(ui: &mut egui::Ui, m: &Meeting) {
                     );
                     let color = if s.speaker == Speaker::Me { ME } else { THEM };
                     ui.label(RichText::new(s.speaker.label()).strong().color(color));
-                    ui.label(&s.text);
+                    if !rtl {
+                        ui.label(&s.text);
+                    }
                 });
+                if rtl {
+                    crate::bidi::label(ui, &s.text, body.clone(), ui.visuals().text_color());
+                }
             }
         });
 }
@@ -1202,6 +1234,8 @@ fn model_choice(settings: &Settings) -> ModelChoice {
     ModelChoice {
         path: models::path(&settings.whisper_model),
         language: settings.language.clone(),
+        hebrew_path: (settings.hebrew_model && models::is_downloaded(models::HEBREW))
+            .then(|| models::path(models::HEBREW)),
     }
 }
 
@@ -1235,7 +1269,7 @@ impl eframe::App for HedApp {
             .show(ui, |ui| self.sidebar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.set_max_width(900.0);
+            ui.set_max_width(ui.available_width().min(900.0));
             match &self.view {
                 View::Home => self.home(ui),
                 View::Settings => self.settings_view(ui),

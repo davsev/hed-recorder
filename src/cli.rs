@@ -13,7 +13,7 @@ use crate::transcribe;
 
 const USAGE: &str = "Usage:
   hed                                   open the app
-  hed transcribe <file.wav> [--model <name or path>] [--language <code>]
+  hed transcribe <file.wav> [--model <name or path>] [--language <code, or candidates like he,en>]
   hed notes <meeting folder>            write AI notes for a recorded meeting
   hed list                              list saved meetings
   hed detect                            show which apps use the microphone, and any call";
@@ -37,6 +37,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             }
             let ctx = transcribe::load(&path)?;
             let samples = read_wav(Path::new(file))?;
+            let language = transcribe::pick_language(&ctx, &samples, &language)?;
+            eprintln!("Language: {language}");
             for (t0, t1, text) in transcribe::run(&ctx, &samples, &language, false)? {
                 println!("[{} → {}] {text}", store::fmt_ms(t0), store::fmt_ms(t1));
             }

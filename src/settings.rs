@@ -33,8 +33,11 @@ pub struct Settings {
     pub on_call: OnCall,
     /// Whisper model name, such as `small` or `base.en`.
     pub whisper_model: String,
-    /// Spoken language code (`en`, `es`…) or `auto`.
+    /// Spoken language code (`en`, `es`…), `auto`, or candidates such as `he,en`: then each
+    /// call is detected as one of them.
     pub language: String,
+    /// Transcribe Hebrew with ivrit.ai's Hebrew model when it's downloaded.
+    pub hebrew_model: bool,
     /// OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp server, OpenAI, Groq…).
     pub llm_base_url: String,
     pub llm_model: String,
@@ -59,6 +62,7 @@ impl Default for Settings {
             on_call: OnCall::Ask,
             whisper_model: "small".into(),
             language: "auto".into(),
+            hebrew_model: false,
             llm_base_url: "http://localhost:11434/v1".into(),
             llm_model: "llama3.2".into(),
             llm_api_key: String::new(),

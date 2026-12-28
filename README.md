@@ -16,6 +16,18 @@ OpenAI-compatible server you choose.
 
 ![AI notes for a meeting, with action items you can tick](docs/images/notes.png)
 
+## Your meetings stay yours
+
+Hed is an open-source take on apps like Granola and Wispr Flow, for people who like how those
+work but want to keep the data themselves. Hed has no server and no account:
+
+- Recordings, transcripts and notes are plain files in a folder on your computer.
+- Speech becomes text on your computer. The audio is never sent anywhere.
+- AI notes, questions and dictation tidy-up use Ollama on your computer by default. If you
+  pick a hosted provider such as Groq or OpenAI in Settings, the text they work on (your
+  transcript and notes) is sent to that provider.
+- Otherwise Hed goes online only to download the speech model you choose.
+
 ## What it does
 
 - **Notices your calls.** When a meeting app or a browser starts using the microphone, a small
@@ -32,6 +44,10 @@ OpenAI-compatible server you choose.
   picks up the speakers, the duplicate is dropped.
 - **Live transcript** a few seconds behind the conversation, in 99 languages, detected
   automatically.
+- **Hebrew and English.** Choose "Hebrew or English (detects each call)" in Settings: each
+  call is detected as one or the other. Tick "Use ivrit.ai's Hebrew model" for much better
+  Hebrew from [ivrit.ai](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml); English
+  calls keep the regular model. Hebrew shows right to left in notes and transcripts.
 - **Ask** questions about any past meeting ("What did we decide about pricing?").
 - **Dictation anywhere.** Hold `Ctrl+Shift+Space` (macOS: `Control+Option+Space`), speak,
   let go, and the text is pasted. Tap once for hands-free and tap again to finish. Turn on
@@ -44,11 +60,37 @@ OpenAI-compatible server you choose.
 | --- | --- |
 | ![Recording with level meters](docs/images/recording.png) | ![Transcript with Me and Them](docs/images/transcript.png) |
 
+## Download
+
+Free, no account needed. All versions are on the [releases page](../../releases).
+
+| System | File |
+| --- | --- |
+| Mac with Apple silicon (M1 or later) | [hed-macos-arm64.dmg](../../releases/latest/download/hed-macos-arm64.dmg) |
+| Mac with Intel | [hed-macos-x64.dmg](../../releases/latest/download/hed-macos-x64.dmg) |
+| Windows 10 or 11 | [hed-windows-x64.zip](../../releases/latest/download/hed-windows-x64.zip) |
+| Linux (x64, Ubuntu 22.04 or newer) | [hed-linux-x64.tar.gz](../../releases/latest/download/hed-linux-x64.tar.gz) |
+
+Hed is not signed with a paid Apple or Microsoft certificate, so your system warns you the
+first time you open it.
+
+**Mac**
+
+1. Open the `.dmg` and drag Hed to Applications.
+2. Open Hed. macOS says it can't verify the app. Press **Done**, not *Move to Trash*.
+3. Go to **System Settings > Privacy & Security**, scroll down to the message about Hed, and
+   press **Open Anyway**. Confirm with your password. You only do this once per download.
+
+**Windows:** unzip and open `hed.exe`. If SmartScreen appears, press **More info > Run anyway**.
+
+**Linux:** `tar -xzf hed-linux-x64.tar.gz && ./hed`
+
+To check a download, compare it with `SHA256SUMS.txt` on the releases page.
+
 ## Get started
 
-1. Download Hed for your system from the
-   [latest build](../../actions/workflows/build.yml) (or a release), or build it yourself (below).
-2. Open it. Settings opens first: press **Download small** to get the speech model (466 MB,
+1. [Download Hed](#download) and open it, or [build it yourself](#build-it-yourself).
+2. Settings opens first: press **Download small** to get the speech model (466 MB,
    once). `base` is faster on older computers; `large-v3-turbo` is the most accurate.
 3. For AI notes, install [Ollama](https://ollama.com) and run `ollama pull llama3.2`. Bigger
    models write better notes if your computer can run them (`ollama pull qwen2.5:14b`, then
@@ -130,6 +172,11 @@ pauses, `src/transcribe.rs` runs Whisper on one background thread (dictation goe
 `src/llm.rs` talks to Ollama's API or any `/chat/completions` server, `src/calls/` notices online meetings,
 `src/dictation.rs` handles the shortcut and pasting, and `src/app.rs` is the window.
 
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licence
 
-MIT or Apache-2.0, at your option.
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The bundled Noto Sans Hebrew font is
+under the SIL Open Font License (`assets/fonts/OFL.txt`).

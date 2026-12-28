@@ -23,10 +23,32 @@ pub fn show(ui: &mut Ui, text: &mut String) -> bool {
                 _ => 15.5,
             };
             ui.add_space(if level <= 2 { 8.0 } else { 4.0 });
-            ui.label(RichText::new(strip_bold(rest)).size(size).strong());
+            if crate::bidi::has_rtl(rest) {
+                let color = ui.visuals().strong_text_color();
+                crate::bidi::label(ui, &strip_bold(rest), egui::FontId::proportional(size), color);
+            } else {
+                ui.label(RichText::new(strip_bold(rest)).size(size).strong());
+            }
             continue;
         }
-        ui.horizontal_wrapped(|ui| {
+        if crate::bidi::has_rtl(trimmed) && todo(trimmed).is_none() {
+            let text = match trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+                Some(rest) => format!("• {}", strip_bold(rest)),
+                None => strip_bold(trimmed),
+            };
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            crate::bidi::label(ui, &text, body, ui.visuals().text_color());
+            continue;
+        }
+        let row = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui)| {
+            if crate::bidi::has_rtl(trimmed) {
+                let size = egui::vec2(ui.available_width(), 0.0);
+                ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), body);
+            } else {
+                ui.horizontal_wrapped(body);
+            }
+        };
+        row(ui, &mut |ui| {
             ui.add_space(indent as f32 * 6.0);
             if let Some((done, rest)) = todo(trimmed) {
                 let mut checked = done;
@@ -87,6 +109,12 @@ fn strip_bold(text: &str) -> String {
 }
 
 fn inline(ui: &mut Ui, text: &str, done: bool) {
+    if crate::bidi::has_rtl(text) {
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        let color = if done { ui.visuals().weak_text_color() } else { ui.visuals().text_color() };
+        ui.label(crate::bidi::line(ui, &strip_bold(text), body, color));
+        return;
+    }
     let mut job = egui::text::LayoutJob::default();
     let style = ui.style();
     for (i, part) in text.split("**").enumerate() {
