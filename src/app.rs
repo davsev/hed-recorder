@@ -505,7 +505,9 @@ impl HedApp {
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("call"), window, |ui, _| {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.label(RichText::new(heading).strong().size(15.0));
-                ui.add(egui::Label::new(&detail).truncate());
+                let body = egui::TextStyle::Body.resolve(ui.style());
+                let detail = crate::bidi::rich(&detail, body, ui.visuals().text_color());
+                ui.add(egui::Label::new(detail).truncate());
                 if popup == Popup::Ask {
                     ui.label(
                         RichText::new("Tell the others that you're recording.")
