@@ -20,7 +20,7 @@ Hed can keep a copy of your notes and transcripts in your own Google Drive. In S
 ## Create a Google Cloud client
 
 Google needs to know which app is asking. A copy of Hed built without a client shows
-"This copy of Hed has no Google sign-in built in". You can create a client yourself, for free:
+"This copy of Hed has no Google sign-in built in". Everything else works without one. You can create a client yourself, for free:
 
 1. Create a project at [console.cloud.google.com](https://console.cloud.google.com/projectcreate).
 2. Turn on the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com).

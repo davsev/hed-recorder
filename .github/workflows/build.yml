@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -20,6 +20,8 @@ jobs:
             name: linux-x64
           - os: macos-latest
             name: macos-arm64
+          - os: macos-15-intel
+            name: macos-x64
           - os: windows-latest
             name: windows-x64
     runs-on: ${{ matrix.os }}
@@ -48,7 +50,12 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           packaging/macos/bundle.sh
-          ditto -c -k --keepParent target/release/Hed.app hed-${{ matrix.name }}.zip
+          # A disk image opens with a double-click; a zip inside the artifact zip often won't.
+          mkdir dmg
+          cp -R target/release/Hed.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Hed -srcfolder dmg -ov -format UDZO hed-${{ matrix.name }}.dmg
+          hdiutil verify hed-${{ matrix.name }}.dmg
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -57,8 +64,46 @@ jobs:
         with:
           name: hed-${{ matrix.name }}
           path: hed-${{ matrix.name }}.*
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+          if-no-files-found: error
+
+  # Publishes a release when main holds a version (Cargo.toml) that has none yet, or on a v* tag.
+  release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        id: version
+        run: |
+          tag="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml ($tag)"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if grep -qxF "$tag" <<< "$releases"; then
+            echo "$tag is already released"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.version.outputs.new == 'true'
         with:
-          files: hed-${{ matrix.name }}.*
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        if: steps.version.outputs.new == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          (cd dist && sha256sum hed-* > SHA256SUMS.txt)
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "Hed ${TAG#v}" \
+            --notes-file .github/release-notes.md --generate-notes

@@ -2,10 +2,12 @@
 
 mod app;
 mod audio;
+mod bidi;
 mod bus;
 mod cli;
 mod dictation;
 mod drive;
+mod fonts;
 mod llm;
 mod markdown;
 mod models;
