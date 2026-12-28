@@ -1,6 +1,7 @@
 //! Local speech-to-text with whisper.cpp, on one background thread.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -30,8 +31,14 @@ pub struct DictationJob {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelChoice {
     pub path: PathBuf,
+    /// A language code, `auto`, or candidates such as `he,en` (see [`pick_language`]).
     pub language: String,
+    /// A Hebrew model to use for audio in Hebrew, when one is set up.
+    pub hebrew_path: Option<PathBuf>,
 }
+
+/// After this many pieces of a meeting, its language stops being detected afresh.
+const LOCK_AFTER: u32 = 3;
 
 #[derive(Clone)]
 pub struct Transcriber {
@@ -51,7 +58,9 @@ impl Transcriber {
             bus,
             pending: pending.clone(),
             choice: choice.clone(),
-            loaded: None,
+            main: None,
+            hebrew: None,
+            votes: HashMap::new(),
             warned_missing: false,
         };
         std::thread::Builder::new()
@@ -99,7 +108,10 @@ struct Worker {
     bus: Bus,
     pending: Arc<AtomicUsize>,
     choice: Arc<Mutex<ModelChoice>>,
-    loaded: Option<(ModelChoice, WhisperContext)>,
+    main: Option<(PathBuf, WhisperContext)>,
+    hebrew: Option<(PathBuf, WhisperContext)>,
+    /// For each meeting with candidate languages: summed probabilities and how many pieces.
+    votes: HashMap<String, (Vec<f32>, u32)>,
     warned_missing: bool,
 }
 
@@ -107,7 +119,7 @@ impl Worker {
     fn run(mut self, meetings: Receiver<MeetingJob>, dictation: Receiver<DictationJob>) {
         loop {
             if let Ok(job) = dictation.try_recv() {
-                let result = self.transcribe(&job.samples, true).map(|segs| {
+                let result = self.transcribe(&job.samples, true, None).map(|segs| {
                     segs.into_iter()
                         .map(|(_, _, t)| t)
                         .collect::<Vec<_>>()
@@ -137,7 +149,7 @@ impl Worker {
     }
 
     fn meeting(&mut self, job: MeetingJob) {
-        match self.transcribe(&job.samples, false) {
+        match self.transcribe(&job.samples, false, Some(&job.meeting_id)) {
             Ok(segs) => {
                 let base = job.start * 1000 / RATE as u64;
                 for (t0, t1, text) in segs {
@@ -163,46 +175,163 @@ impl Worker {
         }
     }
 
-    fn context(&mut self) -> anyhow::Result<(&WhisperContext, String)> {
-        let choice = self
-            .choice
-            .lock()
-            .map(|c| c.clone())
-            .map_err(|_| anyhow!("settings lock"))?;
-        let stale = self
-            .loaded
-            .as_ref()
-            .map(|(c, _)| c.path != choice.path)
-            .unwrap_or(true);
-        if stale {
-            self.loaded = None;
-            if !choice.path.exists() {
-                return Err(anyhow!(
-                    "The speech model isn't downloaded yet (Settings > Transcription)"
-                ));
-            }
-            self.bus
-                .send(AppEvent::Status("Loading the speech model…".into()));
-            let path = choice.path.to_string_lossy().to_string();
-            let ctx = WhisperContext::new_with_params(&path, WhisperContextParameters::default())
-                .map_err(|e| anyhow!("Can't load the speech model: {e}"))?;
-            self.warned_missing = false;
-            self.loaded = Some((choice.clone(), ctx));
-        } else if let Some((c, _)) = self.loaded.as_mut() {
-            c.language = choice.language;
-        }
-        let (c, ctx) = self.loaded.as_ref().expect("just loaded");
-        Ok((ctx, c.language.clone()))
-    }
-
     /// Returns (start ms, end ms, text) for each spoken segment.
     fn transcribe(
         &mut self,
         samples: &[f32],
         dictation: bool,
+        meeting: Option<&str>,
     ) -> anyhow::Result<Vec<(u64, u64, String)>> {
-        let (ctx, language) = self.context()?;
-        run(ctx, samples, &language, dictation)
+        let choice = self
+            .choice
+            .lock()
+            .map(|c| c.clone())
+            .map_err(|_| anyhow!("settings lock"))?;
+        let before = self.main.is_some();
+        ensure(&mut self.main, &choice.path, &self.bus)?;
+        if !before {
+            self.warned_missing = false;
+        }
+        let language = self.language(&choice, samples, meeting)?;
+        if language == "he"
+            && let Some(path) = &choice.hebrew_path
+        {
+            let ctx = ensure(&mut self.hebrew, path, &self.bus)?;
+            return run(ctx, samples, "he", dictation);
+        }
+        let (_, main) = self.main.as_ref().ok_or_else(|| anyhow!("The speech model isn't loaded"))?;
+        run(main, samples, &language, dictation)
+    }
+
+    /// The language to transcribe in: the setting itself, or for candidates such as
+    /// `he,en` the likeliest of them, settled per meeting after a few pieces.
+    fn language(
+        &mut self,
+        choice: &ModelChoice,
+        samples: &[f32],
+        meeting: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let candidates: Vec<&str> = choice.language.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
+        if candidates.len() < 2 {
+            return Ok(choice.language.clone());
+        }
+        let Some((_, ctx)) = &self.main else {
+            return Ok(candidates[0].to_string());
+        };
+        if !ctx.is_multilingual() {
+            let english = candidates.iter().find(|c| **c == "en").unwrap_or(&candidates[0]);
+            return Ok(english.to_string());
+        }
+        if let Some(id) = meeting
+            && let Some((sums, n)) = self.votes.get(id)
+            && *n >= LOCK_AFTER
+        {
+            return Ok(candidates[best(sums)].to_string());
+        }
+        let probs = detect(ctx, samples, &candidates)?;
+        let Some(id) = meeting else {
+            return Ok(candidates[best(&probs)].to_string());
+        };
+        let (sums, n) = self
+            .votes
+            .entry(id.to_string())
+            .or_insert_with(|| (vec![0.0; candidates.len()], 0));
+        if sums.len() != candidates.len() {
+            *sums = vec![0.0; candidates.len()];
+            *n = 0;
+        }
+        for (s, p) in sums.iter_mut().zip(&probs) {
+            *s += p;
+        }
+        *n += 1;
+        let pick = candidates[best(sums)].to_string();
+        if *n == LOCK_AFTER {
+            self.bus.send(AppEvent::Status(format!("This call is in {}", language_name(&pick))));
+        }
+        Ok(pick)
+    }
+}
+
+/// Loads the model at `path` into `slot` unless it's already there.
+fn ensure<'a>(
+    slot: &'a mut Option<(PathBuf, WhisperContext)>,
+    path: &Path,
+    bus: &Bus,
+) -> anyhow::Result<&'a WhisperContext> {
+    if slot.as_ref().is_none_or(|(p, _)| p != path) {
+        *slot = None;
+        if !path.exists() {
+            return Err(anyhow!(
+                "The speech model isn't downloaded yet (Settings > Transcription)"
+            ));
+        }
+        bus.send(AppEvent::Status("Loading the speech model…".into()));
+        let ctx = load(path)?;
+        *slot = Some((path.to_path_buf(), ctx));
+    }
+    Ok(&slot.as_ref().expect("just loaded").1)
+}
+
+/// How likely the audio is in each candidate language, by Whisper's language detection.
+fn detect(ctx: &WhisperContext, samples: &[f32], candidates: &[&str]) -> anyhow::Result<Vec<f32>> {
+    let mut state = ctx.create_state().map_err(|e| anyhow!("whisper: {e}"))?;
+    let audio = pad(samples);
+    state
+        .pcm_to_mel(&audio, threads() as usize)
+        .map_err(|e| anyhow!("whisper: {e}"))?;
+    let (_, probs) = state
+        .lang_detect(0, threads() as usize)
+        .map_err(|e| anyhow!("whisper: {e}"))?;
+    Ok(candidates
+        .iter()
+        .map(|c| {
+            whisper_rs::get_lang_id(c)
+                .and_then(|id| probs.get(id as usize).copied())
+                .unwrap_or(0.0)
+        })
+        .collect())
+}
+
+/// For one-off use: the language setting itself, or the likeliest of candidates such
+/// as `he,en` for this audio.
+pub fn pick_language(ctx: &WhisperContext, samples: &[f32], language: &str) -> anyhow::Result<String> {
+    let candidates: Vec<&str> = language.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
+    if candidates.len() < 2 {
+        return Ok(language.to_string());
+    }
+    if !ctx.is_multilingual() {
+        return Ok(candidates.iter().find(|c| **c == "en").unwrap_or(&candidates[0]).to_string());
+    }
+    let probs = detect(ctx, samples, &candidates)?;
+    Ok(candidates[best(&probs)].to_string())
+}
+
+fn best(scores: &[f32]) -> usize {
+    scores
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(i, _)| i)
+        .unwrap_or(0)
+}
+
+fn language_name(code: &str) -> &str {
+    match code {
+        "he" => "Hebrew",
+        "en" => "English",
+        other => other,
+    }
+}
+
+/// Whisper needs at least one second; pads short audio with silence.
+fn pad(samples: &[f32]) -> std::borrow::Cow<'_, [f32]> {
+    let min = RATE as usize + RATE as usize / 4;
+    if samples.len() < min {
+        let mut p = samples.to_vec();
+        p.resize(min, 0.0);
+        p.into()
+    } else {
+        samples.into()
     }
 }
 
@@ -229,19 +358,9 @@ pub fn run(
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
-    // Whisper needs at least one second; pad short audio with silence.
-    let min = RATE as usize + RATE as usize / 4;
-    let padded;
-    let audio = if samples.len() < min {
-        let mut p = samples.to_vec();
-        p.resize(min, 0.0);
-        padded = p;
-        &padded[..]
-    } else {
-        samples
-    };
+    let audio = pad(samples);
     state
-        .full(params, audio)
+        .full(params, &audio)
         .map_err(|e| anyhow!("whisper: {e}"))?;
     let mut out = Vec::new();
     for seg in state.as_iter() {
@@ -286,7 +405,13 @@ pub fn is_noise(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_noise;
+    use super::{best, is_noise};
+
+    #[test]
+    fn best_picks_the_highest_score() {
+        assert_eq!(best(&[0.2, 0.7]), 1);
+        assert_eq!(best(&[0.9, 0.1]), 0);
+    }
 
     #[test]
     fn noise_labels_are_not_speech() {
