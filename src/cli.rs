@@ -15,7 +15,8 @@ const USAGE: &str = "Usage:
   hed                                   open the app
   hed transcribe <file.wav> [--model <name or path>] [--language <code>]
   hed notes <meeting folder>            write AI notes for a recorded meeting
-  hed list                              list saved meetings";
+  hed list                              list saved meetings
+  hed detect                            show which apps use the microphone, and any call";
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let settings = Settings::load();
@@ -59,6 +60,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             for m in store::list(&settings.meetings_dir()) {
                 println!("{}  {}  ({} segments)", m.id, m.title, m.transcript.len());
             }
+            Ok(())
+        }
+        "detect" => {
+            print!("{}", crate::calls::report()?);
             Ok(())
         }
         "-h" | "--help" | "help" => {

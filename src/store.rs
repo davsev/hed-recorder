@@ -35,6 +35,12 @@ pub struct Meeting {
     pub id: String,
     pub title: String,
     pub created: DateTime<Local>,
+    /// The online meeting it was recorded from: "Google Meet", "Slack"…
+    #[serde(default)]
+    pub call_app: Option<String>,
+    /// That meeting's own name or code, when it was visible. The same for each repeat.
+    #[serde(default)]
+    pub call_title: Option<String>,
     #[serde(default)]
     pub duration_secs: u64,
     /// What the person typed during the meeting.
@@ -57,12 +63,31 @@ impl Meeting {
             id: created.format("%Y-%m-%d_%H-%M-%S").to_string(),
             title: format!("Meeting {}", created.format("%b %-d, %H:%M")),
             created,
+            call_app: None,
+            call_title: None,
             duration_secs: 0,
             notes: String::new(),
             transcript: Vec::new(),
             enhanced: None,
             qa: Vec::new(),
         }
+    }
+
+    /// Notes which online meeting this is, and names it after the meeting unless the person
+    /// already renamed it.
+    pub fn set_call(&mut self, app: &str, title: Option<&str>) {
+        let when = self.created.format("%b %-d, %H:%M");
+        let auto = |app: Option<&str>, title: Option<&str>| {
+            title.map_or_else(
+                || format!("{} {when}", app.unwrap_or("Meeting")),
+                String::from,
+            )
+        };
+        if self.title == auto(self.call_app.as_deref(), self.call_title.as_deref()) {
+            self.title = auto(Some(app), title);
+        }
+        self.call_app = Some(app.into());
+        self.call_title = title.map(String::from);
     }
 
     pub fn dir(&self, root: &Path) -> PathBuf {
@@ -229,6 +254,19 @@ mod tests {
             kept.iter()
                 .all(|s| s.text != "can you send the report by friday")
         );
+    }
+
+    #[test]
+    fn a_call_names_the_meeting_until_the_person_does() {
+        let mut m = Meeting::new();
+        m.set_call("Google Meet", None);
+        assert!(m.title.starts_with("Google Meet "), "{}", m.title);
+        m.set_call("Google Meet", Some("Weekly sync"));
+        assert_eq!(m.title, "Weekly sync");
+        m.title = "Mine".into();
+        m.set_call("Google Meet", Some("Other"));
+        assert_eq!(m.title, "Mine");
+        assert_eq!(m.call_title.as_deref(), Some("Other"));
     }
 
     #[test]

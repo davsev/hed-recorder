@@ -4,7 +4,8 @@ _Hed (הד) is Hebrew for "echo"._
 
 **Free meeting notes and dictation that run on your own computer.**
 
-Press **New meeting** when a call starts. Hed records your microphone and the call's audio,
+Hed notices when a call starts in Google Meet, Slack, Zoom or Teams and offers to record it, or
+you press **New meeting** yourself. It records your microphone and the call's audio,
 transcribes both live on your computer, and when the call ends writes clean notes: a summary,
 key points, decisions, action items and open questions. Between meetings, hold a shortcut in any
 app, speak, and let go: your words are typed where the cursor is.
@@ -17,6 +18,13 @@ OpenAI-compatible server you choose.
 
 ## What it does
 
+- **Notices your calls.** When a meeting app or a browser starts using the microphone, a small
+  window asks whether to record, and asks again to stop when the call ends. Settings > Online
+  meetings can also make it record by itself, or turn this off. It works by looking at which
+  app has the microphone open, on your computer; Hed never joins the call, so tell people
+  you're recording.
+- **Works without a call too.** **New meeting** records what your microphone hears, for a
+  conversation in the room.
 - **Meeting notes.** Type a few words while you listen. Afterwards, **Write notes with AI**
   combines your notes with the transcript. Your points always stay in; the transcript fills
   in the detail. Edit the result, tick off action items, copy it all as Markdown.
@@ -46,7 +54,19 @@ OpenAI-compatible server you choose.
    models write better notes if your computer can run them (`ollama pull qwen2.5:14b`, then
    put that name in Settings > AI notes). Prefer a hosted model? Pick Groq or OpenAI in Settings and
    paste an API key.
-4. Press **New meeting**.
+4. Join a call and press **Record** when Hed asks, or press **New meeting** any time.
+
+### Which calls Hed notices
+
+Zoom, Teams, Slack huddles, Webex, Discord, FaceTime, WhatsApp, Telegram, Signal, GoTo and
+RingCentral as apps, and calls in Chrome, Safari, Edge, Firefox, Brave, Arc, Dia, Opera, Vivaldi and
+Chromium. Hed has to be open. `hed detect` prints what it sees.
+
+| System | Needs | Knows the meeting's name |
+| --- | --- | --- |
+| macOS | 14.2 or newer | Google Meet, Teams and Slack, once Hed is allowed in Privacy & Security > Accessibility |
+| Windows | Nothing | Google Meet, Teams and Slack |
+| Linux | `pactl` (PulseAudio or PipeWire) | No; calls in a browser show the browser's name |
 
 ### Recording the other people on the call
 
@@ -83,6 +103,7 @@ Apple Silicon Macs use the GPU (Metal) automatically.
 hed transcribe call.wav --language es   # print a transcript of any WAV file
 hed notes ~/Documents/Hed/2026-12-17_10-00-00   # write AI notes for a meeting
 hed list                                # saved meetings
+hed detect                              # who is using the microphone now, and any call
 ```
 
 ## Keep building it with Craft Anything
@@ -106,8 +127,8 @@ call ┘                                                               │
 
 `src/audio.rs` captures and resamples, `src/session.rs` writes the WAVs and cuts the audio at
 pauses, `src/transcribe.rs` runs Whisper on one background thread (dictation goes first),
-`src/llm.rs` talks to Ollama's API or any `/chat/completions` server, `src/dictation.rs` handles
-the shortcut and pasting, and `src/app.rs` is the window.
+`src/llm.rs` talks to Ollama's API or any `/chat/completions` server, `src/calls/` notices online meetings,
+`src/dictation.rs` handles the shortcut and pasting, and `src/app.rs` is the window.
 
 ## Licence
 

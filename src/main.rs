@@ -3,6 +3,7 @@
 mod app;
 mod audio;
 mod bus;
+mod calls;
 mod cli;
 mod dictation;
 mod llm;

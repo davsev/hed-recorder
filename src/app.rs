@@ -9,11 +9,12 @@ use egui::{Color32, RichText};
 
 use crate::audio::{self, DeviceInfo};
 use crate::bus::{AppEvent, Bus, DictationState};
+use crate::calls::{self, Call};
 use crate::dictation;
 use crate::llm::{self, LlmConfig};
 use crate::models;
 use crate::session::{self, Session};
-use crate::settings::{Settings, SystemAudio};
+use crate::settings::{OnCall, Settings, SystemAudio};
 use crate::store::{self, Meeting, Speaker};
 use crate::transcribe::{ModelChoice, Transcriber};
 
@@ -30,6 +31,20 @@ enum Tab {
     Transcript,
     Ask,
 }
+
+/// The small window that shows over other apps when a call starts or ends.
+#[derive(PartialEq, Clone, Copy)]
+enum Popup {
+    /// A call started: record it?
+    Ask,
+    /// A call is being recorded without asking; shown until this time.
+    Started(Instant),
+    /// The call ended: stop recording? It stops by itself at this time, if there is one.
+    Ended(Option<Instant>),
+}
+
+/// How long after a call a recording that started by itself goes on, in case it resumes.
+const STOPS_AFTER: Duration = Duration::from_secs(60);
 
 const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x9e, 0x6e);
 const RED: Color32 = Color32::from_rgb(0xd6, 0x45, 0x45);
@@ -60,6 +75,14 @@ pub struct HedApp {
     dirty: HashSet<String>,
     last_save: Instant,
     session: Option<Session>,
+    /// The online meeting going on now.
+    call: Option<Call>,
+    /// The recording is of an online meeting.
+    records_call: bool,
+    /// The recording started without asking.
+    started_itself: bool,
+    popup: Option<Popup>,
+    calls_note: Option<String>,
     view: View,
     tab: Tab,
     status: String,
@@ -91,6 +114,7 @@ impl HedApp {
                 Ok(m) => (Some(m), None),
                 Err(e) => (None, Some(e)),
             };
+        calls::watch(shared_settings.clone(), bus.clone());
         let meetings = store::list(&settings.meetings_dir());
         let mut style = (*cc.egui_ctx.global_style()).clone();
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
@@ -117,6 +141,11 @@ impl HedApp {
             dirty: HashSet::new(),
             last_save: Instant::now(),
             session: None,
+            call: None,
+            records_call: false,
+            started_itself: false,
+            popup: None,
+            calls_note: None,
             tab: Tab::Notes,
             error: None,
             writing_notes: HashSet::new(),
@@ -198,6 +227,8 @@ impl HedApp {
                         self.dirty.insert(meeting_id);
                     }
                 }
+                AppEvent::Call(call) => self.call_changed(call),
+                AppEvent::CallsUnavailable(why) => self.calls_note = why,
                 AppEvent::Dictation(state) => {
                     if let DictationState::Pasted(text) = &state {
                         self.dictation_history.insert(0, text.clone());
@@ -209,6 +240,66 @@ impl HedApp {
                     self.dictation_state = state;
                 }
             }
+        }
+    }
+
+    fn call_changed(&mut self, call: Option<Call>) {
+        let is_new = self.call.is_none();
+        self.call = call;
+        let Some(call) = &self.call else {
+            self.popup = (self.session.is_some()
+                && self.records_call
+                && self.settings.on_call != OnCall::Nothing)
+                .then(|| Popup::Ended(self.started_itself.then(|| Instant::now() + STOPS_AFTER)));
+            return;
+        };
+        if self.session.is_some() {
+            if matches!(self.popup, Some(Popup::Ended(_))) {
+                self.popup = None;
+            }
+            self.link_call();
+            return;
+        }
+        let waiting = is_new || self.popup == Some(Popup::Ask);
+        // A browser on an unknown page may not be a meeting, so that always asks.
+        if waiting && self.settings.on_call == OnCall::Record && call.certain {
+            self.start_meeting();
+            if self.session.is_some() {
+                self.started_itself = true;
+                self.popup = Some(Popup::Started(Instant::now() + Duration::from_secs(8)));
+            }
+        } else if waiting {
+            self.popup = Some(Popup::Ask);
+        }
+    }
+
+    /// Notes on the meeting being recorded which call it is.
+    fn link_call(&mut self) {
+        let (Some(call), Some(id)) = (
+            self.call.clone(),
+            self.session.as_ref().map(|s| s.meeting_id.clone()),
+        ) else {
+            return;
+        };
+        // One recording can outlast its call; a second call doesn't rename it.
+        if let Some(m) = self.meeting_mut(&id)
+            && (m.call_title.is_none() || m.call_app.as_ref() == Some(&call.app))
+        {
+            m.set_call(
+                &call.app,
+                call.title.as_deref().or(m.call_title.clone().as_deref()),
+            );
+            self.dirty.insert(id);
+        }
+        self.records_call = true;
+    }
+
+    fn popup_timers(&mut self) {
+        let now = Instant::now();
+        match self.popup {
+            Some(Popup::Started(until)) if now >= until => self.popup = None,
+            Some(Popup::Ended(Some(at))) if now >= at => self.stop_meeting(),
+            _ => {}
         }
     }
 
@@ -252,6 +343,10 @@ impl HedApp {
                 };
                 self.session = Some(session);
                 self.meetings.insert(0, meeting);
+                self.popup = None;
+                self.records_call = false;
+                self.started_itself = false;
+                self.link_call();
                 self.dirty.insert(id.clone());
                 self.save_dirty(true);
                 self.view = View::Meeting(id);
@@ -266,6 +361,7 @@ impl HedApp {
             let id = session.meeting_id.clone();
             let secs = session.elapsed().as_secs();
             session.stop();
+            self.popup = None;
             if let Some(m) = self.meeting_mut(&id) {
                 m.duration_secs = secs;
             }
@@ -349,6 +445,90 @@ impl HedApp {
     }
 
     // ---------- drawing ----------
+
+    /// Shows over other apps, because the call is in front and Hed is behind it.
+    fn call_popup(&mut self, ctx: &egui::Context) {
+        let Some(popup) = self.popup else {
+            return;
+        };
+        let size = egui::vec2(340.0, 124.0);
+        let mut window = egui::ViewportBuilder::default()
+            .with_title("Hed")
+            .with_inner_size(size)
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_taskbar(false)
+            .with_active(false)
+            .with_always_on_top();
+        if let Some(screen) = ctx.input(|i| i.viewport().monitor_size) {
+            window = window.with_position(egui::pos2(screen.x - size.x - 16.0, 44.0));
+        }
+        let name = match &self.call {
+            Some(Call {
+                app,
+                title: Some(t),
+                ..
+            }) => format!("{app}: {t}"),
+            Some(c) => c.app.clone(),
+            None => String::new(),
+        };
+        let (heading, detail, yes, color, no) = match popup {
+            Popup::Ask => {
+                let heading = if self.call.as_ref().is_some_and(|c| c.certain) {
+                    "Record this meeting?"
+                } else {
+                    "On a call? Record it?"
+                };
+                (heading, name, "⏺  Record", ACCENT, "Not now")
+            }
+            Popup::Started(_) => ("⏺ Recording this meeting", name, "⏹  Stop", RED, "OK"),
+            Popup::Ended(at) => {
+                let detail = match at {
+                    Some(at) => format!(
+                        "Recording stops in {} s",
+                        at.saturating_duration_since(Instant::now()).as_secs()
+                    ),
+                    None => "Hed is still recording.".into(),
+                };
+                (
+                    "The call ended. Stop recording?",
+                    detail,
+                    "⏹  Stop",
+                    RED,
+                    "Keep recording",
+                )
+            }
+        };
+        let mut answer = None;
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("call"), window, |ui, _| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.label(RichText::new(heading).strong().size(15.0));
+                ui.add(egui::Label::new(&detail).truncate());
+                if popup == Popup::Ask {
+                    ui.label(
+                        RichText::new("Tell the others that you're recording.")
+                            .small()
+                            .weak(),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    let text = RichText::new(yes).color(Color32::WHITE);
+                    if ui.add(egui::Button::new(text).fill(color)).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button(no).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        });
+        match (answer, popup) {
+            (Some(true), Popup::Ask) => self.start_meeting(),
+            (Some(true), _) => self.stop_meeting(),
+            (Some(false), _) => self.popup = None,
+            (None, _) => {}
+        }
+    }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
@@ -463,7 +643,13 @@ impl HedApp {
         ui.vertical_centered(|ui| {
             ui.heading(RichText::new("Your meetings, written down for you").size(26.0));
             ui.add_space(8.0);
-            ui.label("Press New meeting when a call starts. Type a few notes if you like.");
+            ui.label(
+                if self.settings.on_call == OnCall::Nothing || self.calls_note.is_some() {
+                    "Press New meeting when a call starts. Type a few notes if you like."
+                } else {
+                    "Hed notices when a call starts. Press New meeting to record anything else."
+                },
+            );
             ui.label("Hed transcribes on your computer and turns it all into clear notes.");
             ui.add_space(16.0);
             if self.session.is_none()
@@ -777,6 +963,25 @@ impl HedApp {
                 }
             });
 
+            section(ui, "Online meetings", |ui| {
+                let options = [
+                    (OnCall::Ask, "Ask me if I want to record"),
+                    (OnCall::Record, "Record by itself, and stop after the call"),
+                    (OnCall::Nothing, "Do nothing: I press New meeting"),
+                ];
+                ui.label("When a call starts in Google Meet, Slack, Zoom, Teams or another meeting app:");
+                for (value, label) in options {
+                    changed |= ui.radio_value(&mut self.settings.on_call, value, label).changed();
+                }
+                ui.label(RichText::new(CALLS_HELP).small().weak());
+                if self.settings.on_call == OnCall::Record {
+                    ui.label(RichText::new("In many places everyone on the call has to know, or agree, that it's recorded.").small());
+                }
+                if let Some(note) = &self.calls_note {
+                    ui.label(RichText::new(note).small().color(RED));
+                }
+            });
+
             section(ui, "Transcription (runs on this computer)", |ui| {
                 egui::ComboBox::from_id_salt("model")
                     .selected_text(self.settings.whisper_model.clone())
@@ -914,6 +1119,17 @@ const SYSTEM_AUDIO_HELP: &str = if cfg!(target_os = "macos") {
      choose the \"pulse\" or \"default\" input and select the monitor in pavucontrol's Recording tab."
 };
 
+const CALLS_HELP: &str = if cfg!(target_os = "macos") {
+    "Hed has to be open. It only looks at which app is using the microphone, on this Mac. To also see the \
+     meeting's name in a browser, allow Hed in Privacy & Security > Accessibility."
+} else if cfg!(target_os = "linux") {
+    "Hed has to be open. It only looks at which app is using the microphone, on this computer. In a \
+     browser it can't tell which site the call is on, so it asks."
+} else {
+    "Hed has to be open. It only looks at which app is using the microphone and the title of its window, \
+     on this computer."
+};
+
 const DICTATION_HELP: &str = if cfg!(target_os = "macos") {
     "macOS will ask to allow Hed in Privacy & Security > Accessibility so it can paste for you."
 } else if cfg!(target_os = "linux") {
@@ -990,8 +1206,29 @@ fn model_choice(settings: &Settings) -> ModelChoice {
 }
 
 impl eframe::App for HedApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    // Runs even while the window is hidden behind the call.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let before = self.popup;
         self.handle_events();
+        self.popup_timers();
+        if self.popup.is_some() && before != self.popup {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+        self.save_dirty(false);
+        let busy = self.session.is_some()
+            || self.transcriber.pending() > 0
+            || self.dictation_state == DictationState::Listening
+            || self.download.is_some()
+            || self.popup.is_some();
+        if busy {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(250.0)
@@ -1008,14 +1245,8 @@ impl eframe::App for HedApp {
                 }
             }
         });
-        self.save_dirty(false);
-        let busy = self.session.is_some()
-            || self.transcriber.pending() > 0
-            || self.dictation_state == DictationState::Listening
-            || self.download.is_some();
-        if busy {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-        }
+        let ctx = ui.ctx().clone();
+        self.call_popup(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

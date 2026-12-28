@@ -2,6 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
+use crate::calls::Call;
 use crate::store::Segment;
 
 #[derive(Debug)]
@@ -32,6 +33,10 @@ pub enum AppEvent {
         text: String,
     },
     Dictation(DictationState),
+    /// An online meeting started or got a better name; `None` when it ended.
+    Call(Option<Call>),
+    /// Why meetings can't be noticed on this computer; `None` once they can.
+    CallsUnavailable(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

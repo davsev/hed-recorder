@@ -16,12 +16,21 @@ pub enum SystemAudio {
     Device(String),
 }
 
+/// What to do when an online meeting starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OnCall {
+    Ask,
+    Record,
+    Nothing,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// cpal device id of the microphone; `None` uses the default input.
     pub mic_device: Option<String>,
     pub system_audio: SystemAudio,
+    pub on_call: OnCall,
     /// Whisper model name, such as `small` or `base.en`.
     pub whisper_model: String,
     /// Spoken language code (`en`, `es`…) or `auto`.
@@ -47,6 +56,7 @@ impl Default for Settings {
             } else {
                 SystemAudio::Off
             },
+            on_call: OnCall::Ask,
             whisper_model: "small".into(),
             language: "auto".into(),
             llm_base_url: "http://localhost:11434/v1".into(),
