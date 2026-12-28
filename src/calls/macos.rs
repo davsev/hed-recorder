@@ -243,6 +243,9 @@ mod tests {
     fn finds_processes() {
         let me = std::process::id() as i32;
         assert!(parent(me).is_some_and(|p| p > 0));
-        assert!(!pids_named("launchd").is_empty());
+        // macOS names only this user's processes, which is all that finding Safari needs.
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        assert!(pids_named(name).contains(&me), "{name}");
     }
 }
