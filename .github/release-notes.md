@@ -5,4 +5,12 @@
 | Windows | `hed-windows-x64.zip` |
 | Linux | `hed-linux-x64.tar.gz` |
 
-Hed is not signed by Apple or Microsoft, so your system warns you the first time. On a Mac, press **Done**, then go to **System Settings > Privacy & Security** and press **Open Anyway**. On Windows, press **More info > Run anyway**.
+Hed is not signed by Apple or Microsoft, so your system warns you the first time.
+
+On a Mac:
+
+1. Open the `.dmg`, drag Hed to Applications and open it.
+2. macOS says *"Hed" Not Opened*. Press **Done**, not *Move to Trash*. Nothing opens yet, and that is expected.
+3. Go to **System Settings > Privacy & Security**, scroll down to the message about Hed, press **Open Anyway** and confirm.
+
+On Windows, press **More info > Run anyway**.
