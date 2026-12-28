@@ -5,6 +5,7 @@ mod audio;
 mod bus;
 mod cli;
 mod dictation;
+mod drive;
 mod llm;
 mod markdown;
 mod models;

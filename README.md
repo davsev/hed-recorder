@@ -9,7 +9,8 @@ transcribes both live on your computer, and when the call ends writes clean note
 key points, decisions, action items and open questions. Between meetings, hold a shortcut in any
 app, speak, and let go: your words are typed where the cursor is.
 
-No account, no subscription, no upload. Speech-to-text is [whisper.cpp](https://github.com/ggml-org/whisper.cpp);
+No account, no subscription. Your recordings stay on your computer, and a copy of the transcripts
+goes to your own Google Drive only if you connect it. Speech-to-text is [whisper.cpp](https://github.com/ggml-org/whisper.cpp);
 the notes come from a local model through [Ollama](https://ollama.com) by default, or from any
 OpenAI-compatible server you choose.
 
@@ -30,7 +31,15 @@ OpenAI-compatible server you choose.
   *Tidy dictated text with AI* to drop the "um"s and fix punctuation.
 - **Your files.** Every meeting is a folder in `Documents/Hed` with `notes.md`,
   `meeting.json` and the audio (`mic.wav`, `system.wav`). **Transcribe again** reruns the
-  audio with a better model whenever you like.
+  audio with a better model whenever you like. Pick another folder in Settings.
+- **Recurring meetings.** Give a meeting a series, such as *Weekly sync*, and all of them are kept
+  in one folder. A later meeting with the same title joins it by itself. Choose the series in the
+  sidebar to see only those meetings.
+- **Export data.** Save a series, or everything, as spreadsheets (CSV): one row per meeting, and
+  one row per thing said.
+- **Google Drive, if you want it.** Connect your own account and Hed keeps the notes and
+  transcripts there as Google Docs, never the audio. There is no server in between.
+  [How it works](docs/google-drive.md).
 
 | Live recording | Transcript |
 | --- | --- |
@@ -106,7 +115,7 @@ call ┘                                                               │
 
 `src/audio.rs` captures and resamples, `src/session.rs` writes the WAVs and cuts the audio at
 pauses, `src/transcribe.rs` runs Whisper on one background thread (dictation goes first),
-`src/llm.rs` talks to Ollama's API or any `/chat/completions` server, `src/dictation.rs` handles
+`src/drive.rs` copies transcripts to Google Drive, `src/llm.rs` talks to Ollama's API or any `/chat/completions` server, `src/dictation.rs` handles
 the shortcut and pasting, and `src/app.rs` is the window.
 
 ## Licence
