@@ -217,7 +217,7 @@ impl HedApp {
                         Do::Dictate,
                         Icon::Check,
                         t("Finish and paste", "סיום והדבקה"),
-                        Some(ui::BLUE),
+                        Some(ui::ACCENT),
                     ),
                 ],
                 DictationState::Failed(e) => {
@@ -226,7 +226,7 @@ impl HedApp {
                         Item::Text {
                             main: e.clone(),
                             about: String::new(),
-                            color: ui::ORANGE,
+                            color: ui::WARN,
                         },
                     ]
                 }
@@ -255,7 +255,7 @@ impl HedApp {
                     Item::Text {
                         main,
                         about: String::new(),
-                        color: ui::ORANGE,
+                        color: ui::WARN,
                     },
                     Item::Button(Do::OpenHed, None, t("Open Hed", "פתיחת Hed"), Kind::Chip),
                     Item::Button(Do::Dismiss, None, t("Dismiss", "סגירה"), Kind::Ghost),
