@@ -435,21 +435,22 @@ impl HedApp {
 
     #[cfg(target_os = "macos")]
     fn calendar_setting(&mut self, ui: &mut egui::Ui) -> bool {
+        let about = if self.settings.use_calendar && self.calendar_allowed {
+            t(
+                "Use Google Calendar? Add your account in System Settings > Internet Accounts.",
+                "משתמשים ב-Google Calendar? מוסיפים את החשבון תחת System Settings > Internet Accounts.",
+            )
+        } else {
+            t(
+                "Reads the Mac's Calendar app, only on this Mac. Without it, Hed knows only a call's title.",
+                "קורא את היומן של המק, ורק על המק הזה. בלי זה Hed יודע רק את כותרת השיחה.",
+            )
+        };
         let changed = ui::switch_row(
             ui,
             &mut self.settings.use_calendar,
             t("Know who is in a call from Calendar", "לזהות משתתפים לפי היומן"),
-            if self.settings.use_calendar && self.calendar_allowed {
-                t(
-                    "Use Google Calendar? Add your account in System Settings > Internet Accounts.",
-                    "משתמשים ב-Google Calendar? מוסיפים את החשבון תחת System Settings > Internet Accounts.",
-                )
-            } else {
-                t(
-                    "Reads the Mac's Calendar app, only on this Mac. Without it, Hed knows only a call's title.",
-                    "קורא את היומן של המק, ורק על המק הזה. בלי זה Hed יודע רק את כותרת השיחה.",
-                )
-            },
+            about,
         );
         if changed && self.settings.use_calendar {
             ask_for_calendar(&self.bus);
