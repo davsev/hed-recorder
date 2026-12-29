@@ -1,0 +1,22 @@
+name: calendar smoke
+on: { push: { branches: [test/mac-background] } }
+permissions: { contents: read }
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --bin cal
+      - run: |
+          echo "== before permission"; ./target/debug/cal || echo "exit $?"
+          swiftc make.swift -o make
+          for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+            sudo sqlite3 "$db" "select service,client,auth_value from access where service like '%Calendar%'"
+            for c in /bin/bash "$PWD/make" "$PWD/target/debug/cal" /usr/local/opt/runner/provisioner/provisioner /opt/hca/hosted-compute-agent; do
+              sudo sqlite3 "$db" "insert or replace into access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags) values ('kTCCServiceCalendar','$c',1,2,4,1,'UNUSED',0)" || true
+            done
+          done
+          sudo killall tccd || true; sleep 2
+          ./make || echo "exit $?"
+          echo "== after"; ./target/debug/cal || echo "exit $?"

@@ -2,6 +2,9 @@
 //! call. Only which app uses the microphone and its window titles are read, never the audio,
 //! and nothing leaves the computer.
 
+pub mod calendar;
+pub mod rules;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,6 +45,8 @@ pub struct Call {
     pub app: String,
     /// The meeting's name or code, when a window title shows it.
     pub title: Option<String>,
+    /// Names and addresses of those invited, when the calendar has the meeting.
+    pub people: Vec<String>,
     /// A meeting service was recognised. False for a browser on an unknown page, which may be
     /// a call or just a site listening to the microphone.
     pub certain: bool,
@@ -278,6 +283,7 @@ fn identify(id: &str, titles: impl FnOnce() -> Vec<String>) -> Option<Call> {
         return Some(Call {
             app: app.into(),
             title,
+            people: Vec::new(),
             certain: true,
             source: app,
         });
@@ -292,12 +298,14 @@ fn identify(id: &str, titles: impl FnOnce() -> Vec<String>) -> Option<Call> {
         Some((app, title)) => Call {
             app: app.into(),
             title,
+            people: Vec::new(),
             certain: true,
             source: browser,
         },
         None => Call {
             app: browser.into(),
             title: None,
+            people: Vec::new(),
             certain: false,
             source: browser,
         },
@@ -358,6 +366,9 @@ impl Tracker {
                 *last = now;
                 // Switching tabs hides the meeting's title, so only learn more, never less.
                 let better = (new.certain && !call.certain)
+                    || (new.app == call.app
+                        && new.title.as_deref().is_some_and(|t| !calendar::is_code(t))
+                        && call.title.as_deref().is_none_or(calendar::is_code))
                     || (new.app == call.app && new.title.is_some() && call.title.is_none());
                 if better {
                     *call = new;
@@ -389,13 +400,27 @@ impl Tracker {
     }
 }
 
+fn look_up(call: &mut Call) {
+    #[cfg(target_os = "macos")]
+    calendar::complete(
+        call,
+        &calendar::events(),
+        chrono::Local::now().timestamp() as f64,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let _ = call;
+}
+
 /// Watches for calls in the background for as long as the app runs.
 pub fn watch(settings: Arc<Mutex<Settings>>, bus: Bus) {
     let run = move || {
         let mut tracker = Tracker::default();
         let mut problem = None;
         loop {
-            let off = settings.lock().is_ok_and(|s| s.on_call == OnCall::Nothing);
+            let (off, use_calendar) = settings.lock().map_or((false, false), |s| {
+                let off = s.on_call == OnCall::Nothing && s.record_always.is_empty();
+                (off, s.use_calendar)
+            });
             if off {
                 if tracker.active.is_some() {
                     bus.send(AppEvent::Call(None));
@@ -407,7 +432,10 @@ pub fn watch(settings: Arc<Mutex<Settings>>, bus: Bus) {
                         if problem.take().is_some() {
                             bus.send(AppEvent::CallsUnavailable(None));
                         }
-                        if let Some(change) = tracker.update(seen, Instant::now()) {
+                        if let Some(mut change) = tracker.update(seen, Instant::now()) {
+                            if use_calendar && let Some(call) = &mut change {
+                                look_up(call);
+                            }
                             bus.send(AppEvent::Call(change));
                         }
                     }
