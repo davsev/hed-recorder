@@ -696,7 +696,34 @@ impl HedApp {
             }
             return;
         }
-        if m.transcript.is_empty() && m.notes.trim().is_empty() {
+        let coming = self.summary_coming(m);
+        if coming && self.missing_ai().is_none() {
+            ui::text(
+                ui,
+                t("The summary is on its way", "הסיכום בדרך"),
+                font(18.0, Weight::Medium),
+                ui::TEXT,
+            );
+            let about = if self.session.is_some() {
+                t(
+                    "It will be written by itself when the current recording ends.",
+                    "הוא ייכתב לבד כשההקלטה הנוכחית תסתיים.",
+                )
+            } else if self.transcriber.pending() > 0 {
+                t(
+                    "It will be written by itself when the transcript is finished.",
+                    "הוא ייכתב לבד כשהתמלול יסתיים.",
+                )
+            } else {
+                t(
+                    "It will be written by itself after the ones before it.",
+                    "הוא ייכתב לבד אחרי הסיכומים שלפניו.",
+                )
+            };
+            ui::para(ui, about, 15.0, ui::MUTED);
+            return;
+        }
+        if m.transcript.is_empty() && m.notes.trim().is_empty() && !coming {
             let text = if self.transcriber.pending() > 0 {
                 t(
                     "The summary can be written once the transcript is finished.",
@@ -779,7 +806,8 @@ impl HedApp {
                 },
             );
             if let Some(id) = write {
-                if self.write_after.contains(id) {
+                let coming = self.meeting(id).is_some_and(|m| self.summary_coming(m));
+                if coming || self.write_after.contains(id) {
                     ui::help(
                         ui,
                         t(

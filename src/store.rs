@@ -54,6 +54,9 @@ pub struct Meeting {
     /// AI-written notes, in Markdown.
     #[serde(default)]
     pub enhanced: Option<String>,
+    /// The summary is still to be written without anyone asking for it.
+    #[serde(default)]
+    pub summary_due: bool,
     /// Questions asked about this meeting and their answers.
     #[serde(default)]
     pub qa: Vec<(String, String)>,
@@ -74,6 +77,9 @@ pub struct Meeting {
     place: String,
 }
 
+/// A meeting with fewer words than this isn't summarised by itself.
+const FEW_WORDS: usize = 20;
+
 fn default_title(created: &DateTime<Local>) -> String {
     format!("{} {}", t("Meeting", "פגישה"), date_time(created))
 }
@@ -91,6 +97,7 @@ impl Meeting {
             notes: String::new(),
             transcript: Vec::new(),
             enhanced: None,
+            summary_due: false,
             qa: Vec::new(),
             series: None,
             drive: false,
@@ -115,6 +122,13 @@ impl Meeting {
         }
         self.call_app = Some(app.into());
         self.call_title = title.map(String::from);
+    }
+
+    /// Whether enough was said or written for a summary nobody asked for. From a few stray
+    /// words, the AI would make things up.
+    pub fn worth_summary(&self) -> bool {
+        let words = self.transcript.iter().flat_map(|s| s.text.split_whitespace());
+        !self.notes.trim().is_empty() || words.take(FEW_WORDS).count() == FEW_WORDS
     }
 
     pub fn dir(&self, root: &Path) -> PathBuf {
@@ -422,6 +436,24 @@ pub fn clean_transcript(segments: &[Segment]) -> Vec<&Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stray_words_are_not_summarised() {
+        let mut m = Meeting::new();
+        assert!(!m.worth_summary());
+        m.add_segment(Segment {
+            start_ms: 0,
+            end_ms: 1000,
+            speaker: Speaker::Me,
+            text: "Thank you.".into(),
+        });
+        assert!(!m.worth_summary());
+        m.notes = "Budget: 10,000".into();
+        assert!(m.worth_summary());
+        m.notes.clear();
+        m.transcript[0].text = "word ".repeat(FEW_WORDS);
+        assert!(m.worth_summary());
+    }
 
     fn seg(start: u64, speaker: Speaker, text: &str) -> Segment {
         Segment {
