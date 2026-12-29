@@ -6,9 +6,7 @@ use egui::{
     ViewportId, pos2, vec2,
 };
 
-use super::window::{
-    LEVELS, clock, meeting_tabs, notes_tab, speaker_name, transcript_tab, write_label,
-};
+use super::window::{LEVELS, clock, meeting_tabs, notes_tab, speaker_name, transcript_tab};
 use super::*;
 use crate::store::Speaker;
 use crate::ui::{self, Icon, Kind, Weight, font, mono};
@@ -23,8 +21,6 @@ const PANEL: Vec2 = vec2(480.0, 600.0);
 const PANEL_GAP: f32 = 12.0;
 /// The longest a text in the bar gets.
 const TEXT_WIDTH: f32 = 300.0;
-/// How long the bar stays after a meeting when Hed's own window is behind others.
-const STAYS: Duration = Duration::from_secs(90);
 
 pub struct Bar {
     pub shown: bool,
@@ -33,8 +29,8 @@ pub struct Bar {
     pub tab: Tab,
     /// Start typing in the notes as soon as they show.
     focus_notes: bool,
-    /// The meeting that just ended, and when.
-    ended: Option<(String, Instant)>,
+    /// The person closed the bar; it stays away for the rest of this recording.
+    closed: bool,
     /// Where the person wants the bottom centre of the bar on the screen, once known.
     anchor: Option<Pos2>,
     /// The place and size the window was opened with.
@@ -55,7 +51,7 @@ impl Default for Bar {
             open: false,
             tab: Tab::Notes,
             focus_notes: false,
-            ended: None,
+            closed: false,
             anchor: None,
             opened: Rect::ZERO,
             placed: Rect::ZERO,
@@ -69,14 +65,9 @@ impl Default for Bar {
 
 impl Bar {
     pub fn started(&mut self) {
-        self.ended = None;
+        self.closed = false;
+        self.open = false;
         self.tab = Tab::Notes;
-    }
-
-    /// Opens the notes, where the summary can be written.
-    pub fn ended(&mut self, id: String) {
-        self.ended = Some((id, Instant::now()));
-        self.open = true;
     }
 }
 
@@ -87,20 +78,18 @@ pub enum BarState {
     Dictation,
     Recording,
     Error,
-    Ended,
-    Idle,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Do {
     OpenHed,
     Dictate,
-    New,
     Notes,
     Stop,
     Yes,
     No,
     Dismiss,
+    Close,
 }
 
 enum Item {
@@ -140,7 +129,8 @@ impl Item {
 }
 
 impl HedApp {
-    /// What the small window should show, if it should be on the screen now.
+    /// What the small window should show, if it should be on the screen now. It comes with a
+    /// call or a recording and goes away with it.
     pub(super) fn bar_state(&mut self, ctx: &egui::Context) -> Option<BarState> {
         let (minimised, focused) = ctx.input(|i| {
             (
@@ -148,34 +138,19 @@ impl HedApp {
                 i.viewport().focused != Some(false),
             )
         });
-        let in_front = focused && !minimised;
-        if in_front {
-            // Its notes are on the main window now.
-            self.bar.ended = None;
-        }
-        if self.session.is_none() && self.bar.ended.is_none() {
+        let away = minimised || self.hidden;
+        if self.session.is_none() {
             self.bar.open = false;
         }
-        let state = if let Some(popup) = self.popup {
-            return Some(BarState::Popup(popup));
+        if let Some(popup) = self.popup {
+            Some(BarState::Popup(popup))
         } else if self.dictation_state != DictationState::Idle {
-            return Some(BarState::Dictation);
+            Some(BarState::Dictation)
         } else if self.session.is_some() {
-            BarState::Recording
-        } else if self.error.is_some() && !self.bar.open {
-            BarState::Error
-        } else if self.bar.ended.is_some() {
-            BarState::Ended
+            (!self.bar.closed && (away || !focused)).then_some(BarState::Recording)
         } else {
-            BarState::Idle
-        };
-        let recent = self
-            .bar
-            .ended
-            .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() < STAYS);
-        let busy = self.session.is_some() || self.bar.open || recent;
-        (minimised || (!in_front && busy)).then_some(state)
+            (away && self.error.is_some()).then_some(BarState::Error)
+        }
     }
 
     fn bar_items(&self, state: BarState) -> Vec<Item> {
@@ -183,20 +158,6 @@ impl HedApp {
             main: text.into(),
             about: String::new(),
             color: ui::TEXT,
-        };
-        let new = Item::Button(
-            Do::New,
-            Some(Icon::Dot),
-            t("New meeting", "פגישה חדשה"),
-            Kind::Chip,
-        );
-        let notes = || {
-            Item::Button(
-                Do::Notes,
-                Some(Icon::Notes),
-                t("Notes", "הערות"),
-                Kind::Chip,
-            )
         };
         let stop = || {
             Item::Round(
@@ -244,8 +205,22 @@ impl HedApp {
                     Item::Dot,
                     Item::Time(elapsed()),
                     Item::Wave(both),
-                    notes(),
+                    Item::Button(
+                        Do::Notes,
+                        Some(Icon::Notes),
+                        t("Notes", "הערות"),
+                        Kind::Chip,
+                    ),
                     stop(),
+                    Item::Round(
+                        Do::Close,
+                        Icon::Close,
+                        t(
+                            "Close this bar; the recording goes on",
+                            "סגירת החלון הקטן; ההקלטה נמשכת",
+                        ),
+                        None,
+                    ),
                 ]
             }
             BarState::Error => {
@@ -260,31 +235,6 @@ impl HedApp {
                     Item::Button(Do::OpenHed, None, t("Open Hed", "פתיחת Hed"), Kind::Chip),
                     Item::Button(Do::Dismiss, None, t("Dismiss", "סגירה"), Kind::Ghost),
                 ]
-            }
-            BarState::Ended => {
-                let meeting = self.bar.ended.as_ref().and_then(|(id, _)| self.meeting(id));
-                vec![
-                    Item::Logo,
-                    Item::Time(clock(meeting.map_or(0, |m| m.duration_secs))),
-                    notes(),
-                    new,
-                ]
-            }
-            BarState::Idle => {
-                let mut items = vec![Item::Logo];
-                if self.settings.dictation_enabled
-                    && self.dictation_note.is_none()
-                    && focus::supported()
-                {
-                    items.push(Item::Round(
-                        Do::Dictate,
-                        Icon::Mic,
-                        t("Dictate", "הכתבה"),
-                        None,
-                    ));
-                }
-                items.push(new);
-                items
             }
         }
     }
@@ -574,10 +524,6 @@ impl HedApp {
                 self.dictation.press();
                 focus::give_back();
             }
-            Do::New => {
-                self.error = None;
-                self.start_meeting();
-            }
             Do::Notes => {
                 self.bar.open = !self.bar.open;
                 self.bar.focus_notes = self.bar.open;
@@ -593,16 +539,18 @@ impl HedApp {
             Do::Yes => self.stop_meeting(),
             Do::No => self.popup = None,
             Do::Dismiss => self.error = None,
+            Do::Close => {
+                self.bar.open = false;
+                self.bar.closed = true;
+            }
         }
     }
 
     fn bar_panel(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let recording = self.session.as_ref().map(|s| s.meeting_id.clone());
-        let live = recording.is_some();
-        let id = recording.or_else(|| self.bar.ended.as_ref().map(|(id, _)| id.clone()));
-        let Some(idx) = id
+        let Some(idx) = self
+            .session
             .as_ref()
-            .and_then(|id| self.meetings.iter().position(|m| &m.id == id))
+            .and_then(|s| self.meetings.iter().position(|m| m.id == s.meeting_id))
         else {
             self.bar.open = false;
             return;
@@ -647,23 +595,16 @@ impl HedApp {
                         font(20.0, Weight::Semi),
                         ui::TEXT,
                     );
-                    let about = if live {
-                        t(
-                            "Recording and transcribing on your computer",
-                            "מקליט ומתמלל על המחשב שלך",
-                        )
-                    } else {
-                        t(
-                            "Recording saved on your computer",
-                            "ההקלטה נשמרה על המחשב שלך",
-                        )
-                    };
+                    let about = t(
+                        "Recording and transcribing on your computer",
+                        "מקליט ומתמלל על המחשב שלך",
+                    );
                     ui::help(ui, about);
                 });
             });
         });
 
-        let tabs = meeting_tabs(self.session.as_ref().is_some_and(|s| s.meeting_id == id));
+        let tabs = meeting_tabs(true);
         if !tabs.iter().any(|(tab, _)| *tab == self.bar.tab) {
             self.bar.tab = Tab::Notes;
         }
@@ -678,61 +619,24 @@ impl HedApp {
         );
 
         let mut end = rect.height();
-        if live {
-            if self.bar.tab == Tab::Notes
-                && let Some(last) = self.meetings[idx]
-                    .transcript
-                    .iter()
-                    .rev()
-                    .find(|s| s.speaker == Speaker::Them)
-            {
-                let text = last.text.clone();
-                end -= 80.0;
-                let mut said = part(ui, "said", strip(end, end + 68.0, 12.0));
-                ui::card(&mut said, ui::RAISED, 12, Margin::symmetric(16, 10), |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let (who, color) = speaker_name(Speaker::Them);
-                    ui::row(ui, 22.0, |ui| {
-                        ui::speaker_mark(ui, false);
-                        ui::text(ui, who, font(14.0, Weight::Semi), color);
-                    });
-                    ui::name(ui, &text, font(15.0, Weight::Regular), ui::BODY);
+        if self.bar.tab == Tab::Notes
+            && let Some(last) = self.meetings[idx]
+                .transcript
+                .iter()
+                .rev()
+                .find(|s| s.speaker == Speaker::Them)
+        {
+            let text = last.text.clone();
+            end -= 80.0;
+            let mut said = part(ui, "said", strip(end, end + 68.0, 12.0));
+            ui::card(&mut said, ui::RAISED, 12, Margin::symmetric(16, 10), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let (who, color) = speaker_name(Speaker::Them);
+                ui::row(ui, 22.0, |ui| {
+                    ui::speaker_mark(ui, false);
+                    ui::text(ui, who, font(14.0, Weight::Semi), color);
                 });
-            }
-        } else {
-            end -= 73.0;
-            let y = rect.top() + end;
-            ui.painter().hline(
-                rect.shrink2(vec2(1.0, 0.0)).x_range(),
-                y,
-                Stroke::new(1.0, ui::LINE),
-            );
-            let mut foot = part(ui, "foot", strip(end + 12.0, end + 61.0, 12.0));
-            ui::row(&mut foot, 48.0, |ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                let writing = self.writing_notes.contains(&id);
-                let written = self.meetings[idx].enhanced.is_some();
-                let pending = self.transcriber.pending();
-                let kind = if written {
-                    Kind::Outline
-                } else {
-                    Kind::Primary
-                };
-                // Writing before the transcript is finished would leave out the end of the talk.
-                let ready = !writing && pending == 0;
-                // An empty summary tab has this button itself.
-                if (written || self.bar.tab != Tab::Summary)
-                    && ui::button_with(ui, None, write_label(writing, written), kind, ready, 48.0)
-                        .clicked()
-                {
-                    self.write_notes(&id);
-                }
-                let about = if pending > 0 {
-                    t("Finishing the transcript", "משלים את התמליל").to_string()
-                } else {
-                    self.written_with()
-                };
-                ui::name(ui, &about, font(14.0, Weight::Regular), ui::MUTED);
+                ui::name(ui, &text, font(15.0, Weight::Regular), ui::BODY);
             });
         }
         if self.error.is_some() {
@@ -743,7 +647,6 @@ impl HedApp {
 
         let mut body = part(ui, "body", strip(132.0, end - 8.0, 20.0));
         let changed = match self.bar.tab {
-            Tab::Summary => self.summary_tab(&mut body, idx, false),
             Tab::Transcript => {
                 transcript_tab(&mut body, &self.meetings[idx]);
                 false

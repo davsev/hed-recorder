@@ -54,8 +54,9 @@ enum Popup {
     Ended(Option<Instant>),
 }
 
-/// How long after a call a recording that started by itself goes on, in case it resumes.
-const STOPS_AFTER: Duration = Duration::from_secs(60);
+/// How long after a call its recording goes on, in case the call resumes. It took a while
+/// already to notice that the call ended.
+const STOPS_AFTER: Duration = Duration::from_secs(20);
 
 pub struct HedApp {
     settings: Settings,
@@ -71,8 +72,8 @@ pub struct HedApp {
     call: Option<Call>,
     /// The recording is of an online meeting.
     records_call: bool,
-    /// The recording started without asking.
-    started_itself: bool,
+    /// The recording started during a call, so it stops by itself after it.
+    stops_with_call: bool,
     popup: Option<Popup>,
     calls_note: Option<String>,
     /// The menu bar icon; without one, closing the window has to end Hed.
@@ -202,7 +203,7 @@ impl HedApp {
             session: None,
             call: None,
             records_call: false,
-            started_itself: false,
+            stops_with_call: false,
             popup: None,
             calls_note: None,
             tray: Tray::new(),
@@ -419,7 +420,7 @@ impl HedApp {
             self.popup = (self.session.is_some()
                 && self.records_call
                 && self.settings.on_call != OnCall::Nothing)
-                .then(|| Popup::Ended(self.started_itself.then(|| Instant::now() + STOPS_AFTER)));
+                .then(|| Popup::Ended(self.stops_with_call.then(|| Instant::now() + STOPS_AFTER)));
             return;
         };
         if self.session.is_some() {
@@ -434,7 +435,6 @@ impl HedApp {
         if waiting && self.settings.on_call == OnCall::Record && call.certain {
             self.start_meeting();
             if self.session.is_some() {
-                self.started_itself = true;
                 self.popup = Some(Popup::Started(Instant::now() + Duration::from_secs(8)));
             }
         } else if waiting {
@@ -687,8 +687,8 @@ impl HedApp {
                 self.levels.clear();
                 self.bar.started();
                 self.records_call = false;
-                self.started_itself = false;
                 self.link_call();
+                self.stops_with_call = self.records_call;
                 self.dirty.insert(id.clone());
                 self.save_dirty(true);
                 self.view = View::Meeting(id);
@@ -715,7 +715,6 @@ impl HedApp {
                     self.meeting_mut(&id).unwrap().series = Some(series);
                 }
             }
-            self.bar.ended(id.clone());
             self.dirty.insert(id);
             self.save_dirty(true);
         }

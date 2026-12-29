@@ -33,7 +33,7 @@ work but want to keep the data themselves. Hed has no server and no account:
 ## What it does
 
 - **Notices your calls.** When a meeting app or a browser starts using the microphone, a small
-  window asks whether to record, and asks again to stop when the call ends. Settings > Online
+  window asks whether to record. The recording stops by itself when the call ends. Settings > Online
   meetings can also make it record by itself, or turn this off. It works by looking at which
   app has the microphone open, on your computer; Hed never joins the call, so tell people
   you're recording.
@@ -54,8 +54,9 @@ work but want to keep the data themselves. Hed has no server and no account:
   call is detected as one or the other. Turn on ivrit.ai's Hebrew model for much better
   Hebrew from [ivrit.ai](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml); English
   calls keep the regular model. Hebrew shows right to left in notes and transcripts.
-- **A small window while you work.** Minimise Hed and a small bar stays over your other apps:
-  start a meeting, see that both sides are heard, open your notes, stop. Drag it by the dots.
+- **A small window during calls.** It opens over your other apps when a call starts and closes when
+  the call ends: see that both sides are heard, open your notes, stop. Drag it by the dots, or
+  close it with the ✕ while the recording goes on.
 - **In English and Hebrew.** The whole app, laid out right to left in Hebrew. It starts in your
   computer's language; Settings switches it.
 - **Ask** questions about any past meeting ("What did we decide about pricing?").

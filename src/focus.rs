@@ -20,18 +20,9 @@ pub fn give_back() {
     }
 }
 
-/// Whether this system lets one app do that.
-pub fn supported() -> bool {
-    platform::supported()
-}
-
 #[cfg(target_os = "macos")]
 mod platform {
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
-
-    pub fn supported() -> bool {
-        true
-    }
 
     pub fn front() -> Option<u64> {
         let pid = NSWorkspace::sharedWorkspace()
@@ -53,10 +44,6 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
     };
-
-    pub fn supported() -> bool {
-        true
-    }
 
     pub fn front() -> Option<u64> {
         // SAFETY: plain queries; a window that has closed gives a process id of zero.
@@ -123,10 +110,6 @@ mod platform {
             .reply()
             .ok()?;
         reply.value32()?.next()
-    }
-
-    pub fn supported() -> bool {
-        x().is_some()
     }
 
     pub fn front() -> Option<u64> {

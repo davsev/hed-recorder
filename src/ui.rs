@@ -214,12 +214,12 @@ pub enum Icon {
     /// Record.
     Dot,
     Stop,
-    Mic,
     Notes,
     Check,
     Sliders,
     Down,
     Folder,
+    Close,
 }
 
 /// Draws an icon in `color`; `Dot` is always red.
@@ -239,25 +239,16 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Dot => {
             painter.circle_filled(rect.center(), 5.0, RED);
         }
+        Icon::Close => {
+            path(&[(6.5, 6.5), (17.5, 17.5)], false);
+            path(&[(17.5, 6.5), (6.5, 17.5)], false);
+        }
         Icon::Stop => {
             painter.rect_filled(
                 Rect::from_center_size(rect.center(), Vec2::splat(13.0)),
                 2.5,
                 color,
             );
-        }
-        Icon::Mic => {
-            let body = Rect::from_min_max(at(9.0, 3.0), at(15.0, 14.0));
-            painter.rect_stroke(body, 3.0 * scale, stroke, StrokeKind::Middle);
-            arc(
-                painter,
-                at(12.0, 11.5),
-                6.5 * scale,
-                0.0,
-                std::f32::consts::PI,
-                stroke,
-            );
-            path(&[(12.0, 18.0), (12.0, 21.0)], false);
         }
         Icon::Notes => {
             path(
