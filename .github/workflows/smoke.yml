@@ -3,7 +3,7 @@ on: { push: { branches: [test/mac-background] } }
 permissions: { contents: read }
 jobs:
   mac:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
