@@ -848,6 +848,17 @@ impl HedApp {
             15.0,
             ui::MUTED,
         );
+        if self.settings.auto_summary {
+            ui::para(
+                ui,
+                t(
+                    "After that, meetings are summarised by themselves when they end.",
+                    "אחרי ההורדה, כל פגישה תסוכם לבד כשהיא מסתיימת.",
+                ),
+                15.0,
+                ui::MUTED,
+            );
+        }
         ui.add_space(4.0);
         let label = if write.is_some() {
             t("Download and write the summary", "הורדה וכתיבת הסיכום")
