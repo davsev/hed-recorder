@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::Lang;
+use crate::local_ai;
 
 /// Where the other side of the call comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,10 +43,13 @@ pub struct Settings {
     pub language: String,
     /// Transcribe Hebrew with ivrit.ai's Hebrew model when it's downloaded.
     pub hebrew_model: bool,
-    /// OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp server, OpenAI, Groq…).
+    /// `local_ai::ADDRESS` for the built-in AI, or an OpenAI-compatible endpoint (Ollama,
+    /// LM Studio, llama.cpp server, OpenAI, Groq…).
     pub llm_base_url: String,
     pub llm_model: String,
     pub llm_api_key: String,
+    /// Hed used to need Ollama; whether settings from then were already looked at.
+    pub ollama_checked: bool,
     /// Push-to-talk dictation into any app.
     pub dictation_enabled: bool,
     /// Tidy dictated text with the AI model before pasting.
@@ -73,9 +77,10 @@ impl Default for Settings {
             whisper_model: "small".into(),
             language: "auto".into(),
             hebrew_model: false,
-            llm_base_url: "http://localhost:11434/v1".into(),
-            llm_model: "llama3.2".into(),
+            llm_base_url: local_ai::ADDRESS.into(),
+            llm_model: local_ai::Model::for_this_computer().id.into(),
             llm_api_key: String::new(),
+            ollama_checked: false,
             dictation_enabled: true,
             dictation_ai_cleanup: false,
             data_dir: None,
@@ -115,6 +120,33 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// Hed before 0.4 pointed everyone at Ollama. Where it was never set up, use the built-in
+    /// AI. Looks once, so choosing Ollama later stays. Returns whether to save.
+    pub fn leave_missing_ollama(&mut self, ollama_answers: impl FnOnce() -> bool) -> bool {
+        if self.ollama_checked {
+            return false;
+        }
+        self.ollama_checked = true;
+        let untouched =
+            self.llm_base_url == "http://localhost:11434/v1" && self.llm_model == "llama3.2";
+        if untouched && !ollama_answers() {
+            self.llm_base_url = local_ai::ADDRESS.into();
+            self.llm_model = local_ai::Model::for_this_computer().id.into();
+        }
+        true
+    }
+
+    /// The built-in model in use, unless another AI is chosen.
+    pub fn built_in_ai(&self) -> Option<&'static local_ai::Model> {
+        if self.llm_base_url.trim() != local_ai::ADDRESS {
+            return None;
+        }
+        Some(
+            local_ai::Model::find(self.llm_model.trim())
+                .unwrap_or_else(local_ai::Model::for_this_computer),
+        )
+    }
+
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
@@ -137,5 +169,35 @@ impl Settings {
                     .join("Hed")
             })
             .unwrap_or_else(|| config_dir().join("meetings"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn old(model: &str) -> Settings {
+        serde_json::from_str(&format!(
+            r#"{{"llm_base_url":"http://localhost:11434/v1","llm_model":"{model}"}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_an_untouched_and_missing_ollama_is_replaced() {
+        let mut s = old("llama3.2");
+        assert!(s.leave_missing_ollama(|| false));
+        assert!(s.built_in_ai().is_some());
+
+        let mut s = old("llama3.2");
+        s.leave_missing_ollama(|| true);
+        assert!(s.built_in_ai().is_none());
+        // Looked at once: Ollama being closed another day changes nothing.
+        assert!(!s.leave_missing_ollama(|| false));
+        assert!(s.built_in_ai().is_none());
+
+        let mut s = old("qwen2.5:14b");
+        s.leave_missing_ollama(|| false);
+        assert_eq!(s.llm_model, "qwen2.5:14b");
     }
 }

@@ -62,8 +62,9 @@ const LANGUAGES: &[(&str, &str, &str)] = &[
     ("zh", "Chinese", "סינית"),
 ];
 
-/// Name, address, model.
+/// Name, address, model. The built-in AI picks its own model.
 const PROVIDERS: &[(&str, &str, &str)] = &[
+    ("Hed", local_ai::ADDRESS, ""),
     ("Ollama", "http://localhost:11434/v1", "llama3.2"),
     ("LM Studio", "http://localhost:1234/v1", "local-model"),
     (
@@ -89,7 +90,8 @@ fn host(url: &str) -> &str {
 }
 
 fn is_local(url: &str) -> bool {
-    matches!(
+    url.trim() == local_ai::ADDRESS
+        || matches!(
         host(url).to_lowercase().as_str(),
         "localhost" | "127.0.0.1" | "[::1]"
     )
@@ -97,6 +99,9 @@ fn is_local(url: &str) -> bool {
 
 /// The AI in use, and whether it runs on this computer.
 pub fn provider(settings: &Settings) -> (String, bool) {
+    if let Some(model) = settings.built_in_ai() {
+        return (model.name.to_string(), true);
+    }
     let url = settings.llm_base_url.trim().trim_end_matches('/');
     let known = PROVIDERS
         .iter()
@@ -649,22 +654,37 @@ impl HedApp {
         ui::para(
             ui,
             t(
-                "Ollama is the default, and it runs on your computer.",
-                "ברירת המחדל היא Ollama, שרץ על המחשב שלך.",
+                "Hed's own AI is the default. It runs on your computer, with nothing else to install.",
+                "ברירת המחדל היא ה-AI של Hed. הוא רץ על המחשב שלך, בלי להתקין שום דבר נוסף.",
             ),
             16.0,
             ui::MUTED,
         );
         ui.add_space(8.0);
-        let current = provider(&self.settings).0;
+        let current = self.settings.llm_base_url.trim().trim_end_matches('/').to_string();
         ui::grid(ui, 150.0, 10.0, PROVIDERS.len(), |ui, i| {
             let (name, url, model) = PROVIDERS[i];
-            if provider_card(ui, name, is_local(url), current == name) && current != name {
+            let on = current == url;
+            if provider_card(ui, name, is_local(url), on) && !on {
                 self.settings.llm_base_url = url.into();
-                self.settings.llm_model = model.into();
+                self.settings.llm_model = if url == local_ai::ADDRESS {
+                    local_ai::Model::for_this_computer().id.into()
+                } else {
+                    model.into()
+                };
                 changed = true;
             }
         });
+        if self.settings.built_in_ai().is_some() {
+            changed |= self.built_in_settings(ui);
+            if changed {
+                self.llm_test = LlmTest::No;
+            }
+            if self.missing_ai().is_none() {
+                self.llm_test_row(ui);
+            }
+            return changed;
+        }
         let local = is_local(&self.settings.llm_base_url);
         if !local {
             ui::warning(
@@ -692,6 +712,69 @@ impl HedApp {
         if changed {
             self.llm_test = LlmTest::No;
         }
+        self.llm_test_row(ui);
+        if local {
+            ui::help(
+                ui,
+                t(
+                    "Install Ollama from ollama.com, then run \"ollama pull llama3.2\". Any OpenAI-compatible server works too.",
+                    "מתקינים את Ollama מהאתר ollama.com, ואז מריצים \u{2066}\"ollama pull llama3.2\"\u{2069}. כל שרת שתואם ל-OpenAI יעבוד גם.",
+                ),
+            );
+        }
+        changed
+    }
+
+    /// Which built-in model to use, and its download.
+    fn built_in_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let Some(current) = self.settings.built_in_ai() else {
+            return false;
+        };
+        ui.add_space(8.0);
+        list(ui, |ui| {
+            for (i, model) in local_ai::MODELS.iter().enumerate() {
+                let on = current.id == model.id;
+                let busy = self.ai_download.as_ref().is_some_and(|d| d.id == model.id);
+                let status = if busy {
+                    Some((t("Downloading", "בהורדה"), ui::ORANGE))
+                } else {
+                    model
+                        .is_downloaded()
+                        .then(|| (t("Downloaded", "מותקן"), ui::BLUE))
+                };
+                let about = if i == 0 {
+                    t("Better summaries, for 16 GB of memory", "סיכומים טובים יותר, ל-16 GB זיכרון")
+                } else {
+                    t("Lighter, for 8 GB of memory", "קל יותר, ל-8 GB זיכרון")
+                };
+                let last = i + 1 == local_ai::MODELS.len();
+                let clicked = ui::radio_row(ui, on, last, model.name, |ui| {
+                    cell(ui, 136.0, |ui| {
+                        ui::text(ui, model.name, mono(15.0), ui::TEXT);
+                    });
+                    ui::text(ui, about, font(15.0, Weight::Regular), ui::SOFT);
+                    ui.with_layout(ui::reading_end(), |ui| {
+                        cell_end(ui, 68.0, |ui| {
+                            let size = format!("\u{2066}{}\u{2069}", model.size());
+                            ui::text(ui, &size, mono(14.0), ui::MUTED);
+                        });
+                        if let Some((text, color)) = status {
+                            ui::text(ui, text, font(14.0, Weight::Regular), color);
+                        }
+                    });
+                });
+                if clicked && !on {
+                    self.settings.llm_model = model.id.into();
+                    changed = true;
+                }
+            }
+        });
+        self.ai_download_control(ui, None);
+        changed
+    }
+
+    fn llm_test_row(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui::row(ui, 44.0, |ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
@@ -731,16 +814,6 @@ impl HedApp {
         if let LlmTest::Failed(e) = &self.llm_test {
             ui::para(ui, e, 14.0, ui::ORANGE);
         }
-        if local {
-            ui::help(
-                ui,
-                t(
-                    "Free: install Ollama from ollama.com, then run \"ollama pull llama3.2\". Any OpenAI-compatible server works too.",
-                    "בחינם: מתקינים את Ollama מהאתר ollama.com, ואז מריצים \u{2066}\"ollama pull llama3.2\"\u{2069}. כל שרת שתואם ל-OpenAI יעבוד גם.",
-                ),
-            );
-        }
-        changed
     }
 
     fn test_llm(&mut self) {

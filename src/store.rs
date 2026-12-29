@@ -210,7 +210,10 @@ impl Meeting {
 
     pub fn load(root: &Path, id: &str) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(root.join(id).join("meeting.json"))?;
-        Ok(serde_json::from_str(&text)?)
+        let mut meeting: Self = serde_json::from_str(&text)?;
+        // Before 0.3, a summary that failed was saved as an empty one.
+        meeting.enhanced = meeting.enhanced.filter(|e| !e.trim().is_empty());
+        Ok(meeting)
     }
 }
 

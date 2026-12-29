@@ -5,7 +5,7 @@ mod bar;
 mod settings;
 mod window;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,7 @@ use crate::dictation;
 use crate::drive::{self, Account, Upload};
 use crate::lang::{self, t};
 use crate::llm::{self, LlmConfig};
+use crate::local_ai;
 use crate::models;
 use crate::session::{self, Session};
 use crate::settings::{OnCall, Settings};
@@ -98,6 +99,13 @@ pub struct HedApp {
     /// The settings section to scroll to.
     scroll_to: Option<settings::Section>,
     llm_test: LlmTest,
+    ai_download: Option<AiDownload>,
+    /// Why the last download of the built-in AI failed.
+    ai_error: Option<String>,
+    /// Meetings whose summary is written as soon as the built-in AI is downloaded.
+    write_after: HashSet<String>,
+    /// Why the last try to write a meeting's summary failed.
+    summary_errors: HashMap<String, String>,
     edit_notes: bool,
     /// The sidebar shows only this recurring meeting, and new meetings join it.
     series_filter: Option<String>,
@@ -115,6 +123,13 @@ pub struct HedApp {
     signing_in: Option<Arc<AtomicBool>>,
 }
 
+/// The built-in AI model being downloaded.
+struct AiDownload {
+    id: &'static str,
+    done: u64,
+    cancel: Arc<AtomicBool>,
+}
+
 #[derive(PartialEq)]
 enum LlmTest {
     No,
@@ -129,7 +144,12 @@ const DRIVE_RETRY: Duration = Duration::from_secs(300);
 impl HedApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         crate::ui::install(&cc.egui_ctx);
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        if settings.leave_missing_ollama(local_ai::ollama_answers)
+            && let Err(e) = settings.save()
+        {
+            log::warn!("saving settings: {e}");
+        }
         lang::set(settings.interface);
         let (tx, rx) = channel();
         let bus = Bus::new(tx, cc.egui_ctx.clone());
@@ -195,6 +215,10 @@ impl HedApp {
             bar: bar::Bar::default(),
             scroll_to: first_run.then_some(settings::Section::Transcription),
             llm_test: LlmTest::No,
+            ai_download: None,
+            ai_error: None,
+            write_after: HashSet::new(),
+            summary_errors: HashMap::new(),
             edit_notes: false,
             series_filter: None,
             new_series: None,
@@ -248,6 +272,25 @@ impl HedApp {
                         Err(e) => LlmTest::Failed(e),
                     }
                 }
+                AppEvent::AiProgress { id, done } => {
+                    if let Some(d) = self.ai_download.as_mut().filter(|d| d.id == id) {
+                        d.done = done;
+                    }
+                }
+                AppEvent::AiReady(result) => {
+                    self.ai_download = None;
+                    let waiting = std::mem::take(&mut self.write_after);
+                    match result {
+                        Ok(()) => {
+                            self.status =
+                                t("The AI is ready.", "ה-AI מוכן.").into();
+                            for id in waiting {
+                                self.write_notes(&id);
+                            }
+                        }
+                        Err(e) => self.ai_error = Some(e),
+                    }
+                }
                 AppEvent::Error(e) => self.error = Some(e),
                 AppEvent::ModelProgress { name, done, total } => {
                     self.download = Some((name, done, total))
@@ -259,10 +302,20 @@ impl HedApp {
                 }
                 AppEvent::Enhanced { meeting_id, text } => {
                     self.writing_notes.remove(&meeting_id);
-                    // Empty: writing failed, and the error is already shown.
-                    if !text.trim().is_empty()
-                        && let Some(m) = self.meeting_mut(&meeting_id)
-                    {
+                    let text = match text {
+                        Ok(text) => text,
+                        Err(e) => {
+                            self.bar.tab = Tab::Summary;
+                            if self.view == View::Meeting(meeting_id.clone()) {
+                                self.tab = Tab::Summary;
+                            } else {
+                                self.error = Some(e.clone());
+                            }
+                            self.summary_errors.insert(meeting_id, e);
+                            continue;
+                        }
+                    };
+                    if let Some(m) = self.meeting_mut(&meeting_id) {
                         m.enhanced = Some(text);
                         self.status = t("Summary written.", "הסיכום נכתב.").into();
                         if self.view == View::Meeting(meeting_id.clone()) {
@@ -603,22 +656,70 @@ impl HedApp {
         let Some(m) = self.meeting(id).cloned() else {
             return;
         };
+        self.summary_errors.remove(id);
+        if self.missing_ai().is_some() {
+            // The summary tab has the download button.
+            self.tab = Tab::Summary;
+            self.bar.tab = Tab::Summary;
+            if self.ai_download.is_some() {
+                self.write_after.insert(id.to_string());
+            }
+            return;
+        }
         self.writing_notes.insert(id.to_string());
         let cfg = LlmConfig::from(&self.settings);
         let bus = self.bus.clone();
-        std::thread::spawn(move || match llm::enhance(&cfg, &m) {
-            Ok(text) => bus.send(AppEvent::Enhanced {
-                meeting_id: m.id.clone(),
-                text,
-            }),
-            Err(e) => {
-                bus.send(AppEvent::Error(tr!("Writing the summary failed: {e:#}", "כתיבת הסיכום נכשלה: {e:#}")));
-                bus.send(AppEvent::Enhanced {
-                    meeting_id: m.id.clone(),
-                    text: m.enhanced.clone().unwrap_or_default(),
-                });
-            }
+        std::thread::spawn(move || {
+            let text = llm::enhance(&cfg, &m).and_then(|text| {
+                anyhow::ensure!(
+                    !text.trim().is_empty(),
+                    t("the AI answered with nothing", "ה-AI ענה בלי שום טקסט")
+                );
+                Ok(text)
+            });
+            bus.send(AppEvent::Enhanced {
+                meeting_id: m.id,
+                text: text.map_err(|e| {
+                    tr!("Writing the summary failed: {e:#}", "כתיבת הסיכום נכשלה: {e:#}")
+                }),
+            });
         });
+    }
+
+    /// The built-in AI model, when it's the one in use and isn't downloaded yet.
+    fn missing_ai(&self) -> Option<&'static local_ai::Model> {
+        self.settings.built_in_ai().filter(|m| !m.is_downloaded())
+    }
+
+    /// Switches to the built-in AI and downloads it if needed, then writes this meeting's
+    /// summary.
+    fn set_up_ai(&mut self, write: Option<&str>) {
+        if self.settings.built_in_ai().is_none() {
+            self.settings.llm_base_url = local_ai::ADDRESS.into();
+            self.settings.llm_model = local_ai::Model::for_this_computer().id.into();
+            self.llm_test = LlmTest::No;
+            self.apply_settings();
+        }
+        self.ai_error = None;
+        if let Some(model) = self.missing_ai()
+            && self.ai_download.is_none()
+        {
+            self.ai_download = Some(AiDownload {
+                id: model.id,
+                done: 0,
+                cancel: model.download(self.bus.clone()),
+            });
+        }
+        if let Some(id) = write {
+            self.write_notes(id);
+        }
+    }
+
+    fn stop_ai_download(&mut self) {
+        if let Some(d) = self.ai_download.take() {
+            d.cancel.store(true, Ordering::Relaxed);
+        }
+        self.write_after.clear();
     }
 
     fn ask(&mut self, id: &str) {
@@ -676,8 +777,12 @@ impl HedApp {
     }
 
     fn open_meeting(&mut self, id: String) {
-        let written = self.meeting(&id).is_some_and(|m| m.enhanced.is_some());
-        self.tab = if written { Tab::Summary } else { Tab::Notes };
+        // Without a summary, that tab says why and how to get one.
+        let summary = self
+            .meeting(&id)
+            .is_some_and(|m| m.enhanced.is_some() || !m.transcript.is_empty());
+        let recording = self.session.as_ref().is_some_and(|s| s.meeting_id == id);
+        self.tab = if summary && !recording { Tab::Summary } else { Tab::Notes };
         self.view = View::Meeting(id);
         self.question.clear();
         self.new_series = None;
@@ -780,6 +885,7 @@ impl eframe::App for HedApp {
             || self.transcriber.pending() > 0
             || self.dictation_state != DictationState::Idle
             || self.download.is_some()
+            || self.ai_download.is_some()
             || self.popup.is_some();
         // Minimising the window sends no event everywhere, so look now and then.
         ctx.request_repaint_after(Duration::from_millis(if busy { 100 } else { 500 }));
@@ -794,5 +900,6 @@ impl eframe::App for HedApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_meeting();
         self.save_dirty(true);
+        local_ai::stop();
     }
 }

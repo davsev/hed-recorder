@@ -21,12 +21,19 @@ pub enum AppEvent {
         total: Option<u64>,
     },
     ModelReady(String),
+    /// Bytes of the built-in AI model that are here.
+    AiProgress {
+        id: &'static str,
+        done: u64,
+    },
+    /// The built-in AI model is downloaded, or why it isn't.
+    AiReady(Result<(), String>),
     /// The answer to "Test connection".
     LlmTested(Result<(), String>),
-    /// AI-written notes for a meeting.
+    /// AI-written notes for a meeting, or why there are none.
     Enhanced {
         meeting_id: String,
-        text: String,
+        text: Result<String, String>,
     },
     /// An answer to a question about a meeting.
     Answer {

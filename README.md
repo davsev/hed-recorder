@@ -12,8 +12,8 @@ app, speak, and let go: your words are typed where the cursor is.
 
 No account, no subscription. Your recordings stay on your computer, and a copy of the transcripts
 goes to your own Google Drive only if you connect it. Speech-to-text is [whisper.cpp](https://github.com/ggml-org/whisper.cpp);
-the notes come from a local model through [Ollama](https://ollama.com) by default, or from any
-OpenAI-compatible server you choose.
+the notes come from an AI that is built into Hed and runs on your computer, or from
+[Ollama](https://ollama.com) or any OpenAI-compatible server you choose.
 
 ![AI notes for a meeting, with action items you can tick](docs/images/notes.png)
 
@@ -24,11 +24,11 @@ work but want to keep the data themselves. Hed has no server and no account:
 
 - Recordings, transcripts and notes are plain files in a folder on your computer.
 - Speech becomes text on your computer. The audio is never sent anywhere.
-- AI notes, questions and dictation tidy-up use Ollama on your computer by default. If you
+- AI notes, questions and dictation tidy-up use the AI built into Hed, on your computer. If you
   pick a hosted provider such as Groq or OpenAI in Settings, the text they work on (your
   transcript and notes) is sent to that provider.
 - If you connect Google Drive, a copy of the notes and transcripts goes to your own Drive.
-- Otherwise Hed goes online only to download the speech model you choose.
+- Otherwise Hed goes online only to download the speech and AI models you choose.
 
 ## What it does
 
@@ -101,6 +101,8 @@ first time you open it.
 
 **Linux:** `tar -xzf hed-linux-x64.tar.gz && ./hed`
 
+On Windows and Linux keep `llama-server`, the built-in AI, in the same folder as Hed.
+
 To check a download, compare it with `SHA256SUMS.txt` on the releases page.
 
 ## Get started
@@ -108,11 +110,21 @@ To check a download, compare it with `SHA256SUMS.txt` on the releases page.
 1. [Download Hed](#download) and open it, or [build it yourself](#build-it-yourself).
 2. Settings opens first: press **Download small** to get the speech model (466 MB,
    once). `base` is faster on older computers; `large-v3-turbo` is the most accurate.
-3. For AI notes, install [Ollama](https://ollama.com) and run `ollama pull llama3.2`. Bigger
-   models write better notes if your computer can run them (`ollama pull qwen2.5:14b`, then
-   put that name in Settings > AI notes). Prefer a hosted model? Pick Groq or OpenAI in Settings and
-   paste an API key.
+3. After your first meeting, open **Summary** and press **Download and write the summary**. Hed
+   downloads its AI once (4.6 GB, or 2.8 GB on computers with less than 12 GB of memory) and
+   writes the summary when it's done. Nothing else to install.
 4. Join a call and press **Record** when Hed asks, or press **New meeting** any time.
+
+### The AI that writes the notes
+
+The built-in AI is Google's [Gemma 4](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF)
+(Apache-2.0), run by [llama.cpp](https://github.com/ggml-org/llama.cpp). It needs macOS 13.3 or
+newer, or Windows 10, or Linux. Macs with Apple silicon use the graphics chip. Elsewhere the
+processor does the work, so a long meeting can take many minutes. It gives its memory back
+after five minutes without work.
+
+Prefer another one? Settings > AI notes also has Ollama and LM Studio, which run on your computer,
+and Groq and OpenAI, which get your transcript and notes and need an API key.
 
 ### Which calls Hed notices
 
@@ -148,6 +160,7 @@ sudo apt-get install cmake clang libasound2-dev libxkbcommon-dev libwayland-dev 
 ```
 
 ```sh
+packaging/llama-server.sh            # once: the built-in AI, into target/release
 cargo run --release                  # the app
 cargo build --release --features cuda    # NVIDIA GPU transcription (or --features vulkan)
 packaging/macos/bundle.sh            # macOS: wrap it as Hed.app
@@ -185,8 +198,8 @@ call ┘                                                               │
 
 `src/audio.rs` captures and resamples, `src/session.rs` writes the WAVs and cuts the audio at
 pauses, `src/transcribe.rs` runs Whisper on one background thread (dictation goes first),
-`src/drive.rs` copies transcripts to Google Drive, `src/llm.rs` talks to Ollama's API or any
-`/chat/completions` server, `src/calls/` notices online meetings, `src/dictation.rs` handles the
+`src/drive.rs` copies transcripts to Google Drive, `src/llm.rs` asks the AI for notes, `src/local_ai.rs`
+downloads and runs the built-in one, `src/calls/` notices online meetings, `src/dictation.rs` handles the
 shortcut and pasting. `src/app.rs` holds the app's state and `src/app/` draws it: the main window,
 the settings and the small bar, with the colours and controls in `src/ui.rs`. Interface texts are
 written in both languages side by side, `t("New meeting", "פגישה חדשה")` (`src/lang.rs`).
