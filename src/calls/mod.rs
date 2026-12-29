@@ -400,6 +400,20 @@ impl Tracker {
     }
 }
 
+/// Whether the system lets Hed read the titles of other apps' windows.
+fn titles_allowed() -> bool {
+    #[cfg(target_os = "macos")]
+    return platform::titles_allowed();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// Asks the person for that, which only macOS needs.
+pub fn ask_for_titles() {
+    #[cfg(target_os = "macos")]
+    std::thread::spawn(platform::ask_for_titles);
+}
+
 fn look_up(call: &mut Call) {
     #[cfg(target_os = "macos")]
     calendar::complete(
@@ -416,7 +430,12 @@ pub fn watch(settings: Arc<Mutex<Settings>>, bus: Bus) {
     let run = move || {
         let mut tracker = Tracker::default();
         let mut problem = None;
+        let mut titles = true;
         loop {
+            if titles != titles_allowed() {
+                titles = !titles;
+                bus.send(AppEvent::TitlesAllowed(titles));
+            }
             let (off, use_calendar) = settings.lock().map_or((false, false), |s| {
                 let off = s.on_call == OnCall::Nothing && s.record_always.is_empty();
                 (off, s.use_calendar)

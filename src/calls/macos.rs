@@ -1,5 +1,5 @@
 //! Core Audio (macOS 14.2+) says which processes record; no permission is needed for that.
-//! Window titles come from the Accessibility API, once the person allowed it for dictation.
+//! Window titles come from the Accessibility API, once the person allowed it.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
@@ -44,11 +44,24 @@ unsafe extern "C" {
     fn CFStringGetCString(text: CFRef, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
     fn CFArrayGetCount(array: CFRef) -> isize;
     fn CFArrayGetValueAtIndex(array: CFRef, index: isize) -> CFRef;
+    fn CFDictionaryCreate(
+        allocator: CFRef,
+        keys: *const CFRef,
+        values: *const CFRef,
+        count: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> CFRef;
+    static kCFBooleanTrue: CFRef;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(options: CFRef) -> u8;
+    static kAXTrustedCheckOptionPrompt: CFRef;
     fn AXUIElementCreateApplication(pid: i32) -> CFRef;
     fn AXUIElementSetMessagingTimeout(element: CFRef, seconds: f32) -> i32;
     fn AXUIElementCopyAttributeValue(element: CFRef, attribute: CFRef, value: *mut CFRef) -> i32;
@@ -155,9 +168,41 @@ pub fn mic_users() -> anyhow::Result<Vec<MicUser>> {
         .collect())
 }
 
-pub fn window_titles(user: &MicUser) -> Vec<String> {
+pub fn titles_allowed() -> bool {
     // SAFETY: takes no arguments.
-    if unsafe { AXIsProcessTrusted() } == 0 {
+    unsafe { AXIsProcessTrusted() != 0 }
+}
+
+/// Has macOS ask the person to allow Hed under Accessibility.
+pub fn ask_for_titles() {
+    // macOS remembers the exact build it allowed. After an update Hed is still on in that
+    // list, but it doesn't count and macOS doesn't ask again, so Hed's own entry goes first.
+    let reset = std::process::Command::new("/usr/bin/tccutil")
+        .args(["reset", "Accessibility", "app.hed.Hed"])
+        .output();
+    if let Err(e) = reset {
+        log::warn!("tccutil: {e}");
+    }
+    // SAFETY: the key and the value are constants that live forever, and the dictionary is
+    // released after the call.
+    unsafe {
+        let options = CFDictionaryCreate(
+            null(),
+            &raw const kAXTrustedCheckOptionPrompt,
+            &raw const kCFBooleanTrue,
+            1,
+            &raw const kCFTypeDictionaryKeyCallBacks,
+            &raw const kCFTypeDictionaryValueCallBacks,
+        );
+        if !options.is_null() {
+            let options = Owned(options);
+            AXIsProcessTrustedWithOptions(options.0);
+        }
+    }
+}
+
+pub fn window_titles(user: &MicUser) -> Vec<String> {
+    if !titles_allowed() {
         return Vec::new();
     }
     // Browsers record in a helper process; the windows belong to its parent.
