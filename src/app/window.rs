@@ -56,7 +56,7 @@ impl HedApp {
             ui::logo(ui.painter(), rect);
             ui::text(ui, "Hed", font(26.0, Weight::Bold), ui::TEXT);
             ui.with_layout(ui::reading_end(), |ui| {
-                let label = t("Shrink to the small window", "מזעור לחלון הקטן");
+                let label = t("Minimise Hed", "מזעור Hed");
                 if ui::icon_button(ui, Icon::Down, label).clicked() {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -696,7 +696,34 @@ impl HedApp {
             }
             return;
         }
-        if m.transcript.is_empty() && m.notes.trim().is_empty() {
+        let coming = self.summary_coming(m);
+        if coming && self.missing_ai().is_none() {
+            ui::text(
+                ui,
+                t("The summary is on its way", "הסיכום בדרך"),
+                font(18.0, Weight::Medium),
+                ui::TEXT,
+            );
+            let about = if self.session.is_some() {
+                t(
+                    "It will be written by itself when the current recording ends.",
+                    "הוא ייכתב לבד כשההקלטה הנוכחית תסתיים.",
+                )
+            } else if self.transcriber.pending() > 0 {
+                t(
+                    "It will be written by itself when the transcript is finished.",
+                    "הוא ייכתב לבד כשהתמלול יסתיים.",
+                )
+            } else {
+                t(
+                    "It will be written by itself after the ones before it.",
+                    "הוא ייכתב לבד אחרי הסיכומים שלפניו.",
+                )
+            };
+            ui::para(ui, about, 15.0, ui::MUTED);
+            return;
+        }
+        if m.transcript.is_empty() && m.notes.trim().is_empty() && !coming {
             let text = if self.transcriber.pending() > 0 {
                 t(
                     "The summary can be written once the transcript is finished.",
@@ -779,7 +806,8 @@ impl HedApp {
                 },
             );
             if let Some(id) = write {
-                if self.write_after.contains(id) {
+                let coming = self.meeting(id).is_some_and(|m| self.summary_coming(m));
+                if coming || self.write_after.contains(id) {
                     ui::help(
                         ui,
                         t(
@@ -820,6 +848,17 @@ impl HedApp {
             15.0,
             ui::MUTED,
         );
+        if self.settings.auto_summary {
+            ui::para(
+                ui,
+                t(
+                    "After that, meetings are summarised by themselves when they end.",
+                    "אחרי ההורדה, כל פגישה תסוכם לבד כשהיא מסתיימת.",
+                ),
+                15.0,
+                ui::MUTED,
+            );
+        }
         ui.add_space(4.0);
         let label = if write.is_some() {
             t("Download and write the summary", "הורדה וכתיבת הסיכום")

@@ -317,10 +317,16 @@ impl HedApp {
                 }
                 AppEvent::Enhanced { meeting_id, text } => {
                     self.writing_notes.remove(&meeting_id);
+                    // One try: after a failure, the summary tab has the button.
+                    let alone = self
+                        .meeting_mut(&meeting_id)
+                        .is_some_and(|m| std::mem::take(&mut m.summary_due));
+                    if alone {
+                        self.dirty.insert(meeting_id.clone());
+                    }
                     let text = match text {
                         Ok(text) => text,
                         Err(e) => {
-                            self.bar.tab = Tab::Summary;
                             if self.view == View::Meeting(meeting_id.clone()) {
                                 self.tab = Tab::Summary;
                             } else {
@@ -333,10 +339,10 @@ impl HedApp {
                     if let Some(m) = self.meeting_mut(&meeting_id) {
                         m.enhanced = Some(text);
                         self.status = t("Summary written.", "הסיכום נכתב.").into();
-                        if self.view == View::Meeting(meeting_id.clone()) {
+                        // One nobody asked for doesn't interrupt what is on the screen.
+                        if !alone && self.view == View::Meeting(meeting_id.clone()) {
                             self.tab = Tab::Summary;
                         }
-                        self.bar.tab = Tab::Summary;
                         self.dirty.insert(meeting_id);
                     }
                 }
@@ -715,25 +721,66 @@ impl HedApp {
                     self.meeting_mut(&id).unwrap().series = Some(series);
                 }
             }
+            if self.settings.auto_summary {
+                if let Some(m) = self.meeting_mut(&id) {
+                    m.summary_due = true;
+                }
+                // It says that the summary is coming, or offers the AI's download.
+                if self.view == View::Meeting(id.clone()) {
+                    self.tab = Tab::Summary;
+                }
+            }
             self.dirty.insert(id);
             self.save_dirty(true);
         }
     }
 
-    fn write_notes(&mut self, id: &str) {
-        let Some(m) = self.meeting(id).cloned() else {
+    /// Whether this meeting's summary will be written without anyone asking.
+    fn summary_coming(&self, m: &Meeting) -> bool {
+        m.summary_due && self.settings.auto_summary
+    }
+
+    /// Writes the next summary that is due, one at a time and not while recording, so the
+    /// live transcript keeps up. `transcribed`: no audio was waiting before the last events
+    /// were handled, so every transcript is whole.
+    fn summarise_next(&mut self, transcribed: bool) {
+        if !transcribed || self.session.is_some() || !self.writing_notes.is_empty() {
+            return;
+        }
+        let Some(m) = self.meetings.iter_mut().find(|m| m.summary_due) else {
             return;
         };
+        let id = m.id.clone();
+        if !m.worth_summary() {
+            m.summary_due = false;
+            self.dirty.insert(id);
+        } else if self.settings.auto_summary && self.missing_ai().is_none() {
+            self.write(&id);
+        }
+    }
+
+    /// Writes the summary because the person asked.
+    fn write_notes(&mut self, id: &str) {
         self.summary_errors.remove(id);
         if self.missing_ai().is_some() {
             // The summary tab has the download button.
             self.tab = Tab::Summary;
-            self.bar.tab = Tab::Summary;
             if self.ai_download.is_some() {
                 self.write_after.insert(id.to_string());
             }
             return;
         }
+        if let Some(m) = self.meeting_mut(id) {
+            m.summary_due = false;
+        }
+        self.write(id);
+    }
+
+    fn write(&mut self, id: &str) {
+        let Some(m) = self.meeting(id).cloned() else {
+            return;
+        };
+        self.summary_errors.remove(id);
         self.writing_notes.insert(id.to_string());
         let cfg = LlmConfig::from(&self.settings);
         let bus = self.bus.clone();
@@ -814,7 +861,9 @@ impl HedApp {
 
     fn retranscribe(&mut self, id: &str) {
         let root = self.root();
+        let auto = self.settings.auto_summary;
         if let Some(m) = self.meeting_mut(id) {
+            m.summary_due = auto && m.enhanced.is_none();
             let dir = m.dir(&root);
             let old = std::mem::take(&mut m.transcript);
             match session::retranscribe(&dir, id, &self.transcriber) {
@@ -931,6 +980,7 @@ impl eframe::App for HedApp {
     // Runs even while the window is minimised or behind the call.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let before = self.popup;
+        let transcribed = self.transcriber.pending() == 0;
         self.handle_events();
         self.popup_timers();
         self.run_in_background(ctx);
@@ -948,6 +998,7 @@ impl eframe::App for HedApp {
             // Drawing the small window needs one pass of `ui`; from then on it keeps going.
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         }
+        self.summarise_next(transcribed);
         self.save_dirty(false);
         self.upload_next();
         let busy = self.session.is_some()

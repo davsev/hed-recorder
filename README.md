@@ -117,7 +117,8 @@ To check a download, compare it with `SHA256SUMS.txt` on the releases page.
    once). `base` is faster on older computers; `large-v3-turbo` is the most accurate.
 3. After your first meeting, open **Summary** and press **Download and write the summary**. Hed
    downloads its AI once (4.6 GB, or 2.8 GB on computers with less than 12 GB of memory) and
-   writes the summary when it's done. Nothing else to install.
+   writes the summary when it's done. Nothing else to install. From then on every meeting is
+   summarised by itself when it ends; Settings > AI notes can turn that off.
 4. Join a call and press **Record** when Hed asks, or press **New meeting** any time.
 
 ### The AI that writes the notes
