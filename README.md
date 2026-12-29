@@ -63,8 +63,11 @@ work but want to keep the data themselves. Hed has no server and no account:
   let go, and the text is pasted. Tap once for hands-free and tap again to finish. Turn on
   *Tidy dictated text with AI* to drop the "um"s and fix punctuation.
 - **Your files.** Every meeting is a folder in `Documents/Hed` with `notes.md`,
-  `meeting.json` and the audio (`mic.wav`, `system.wav`). **Transcribe again** reruns the
-  audio with a better model whenever you like. Pick another folder in Settings.
+  `meeting.json`. Pick another folder in Settings.
+- **No recordings kept.** The audio (`mic.wav`, `system.wav`) is deleted once the whole transcript
+  is saved. It stays only while a transcript is unfinished or empty, so the meeting isn't lost:
+  Hed finishes it the next time it opens, or press **Transcribe again**. Meetings recorded before
+  Hed did this keep their audio until you delete it in Settings.
 - **Recurring meetings.** Give a meeting a series, such as *Weekly sync*, and all of them are kept
   in one folder. A later meeting with the same title joins it by itself. Choose the series in the
   sidebar to see only those meetings.
@@ -196,7 +199,7 @@ craft-anything-cli rebuild - "Add a calendar view of meetings" --project-folder 
 ## How it works
 
 ```
-mic ─┐                      ┌─ mic.wav / system.wav
+mic ─┐                      ┌─ mic.wav / system.wav (until transcribed)
      ├─ 16 kHz mono ─ pause-aware chunks (6–25 s) ─ whisper.cpp ─ transcript (Me / Them)
 call ┘                                                               │
                                      your notes + transcript ─ LLM ─ AI notes

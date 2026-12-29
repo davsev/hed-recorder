@@ -654,8 +654,8 @@ impl HedApp {
                         )
                     } else {
                         t(
-                            "Recording saved on your computer",
-                            "ההקלטה נשמרה על המחשב שלך",
+                            "Meeting saved on your computer",
+                            "הפגישה נשמרה על המחשב שלך",
                         )
                     };
                     ui::help(ui, about);

@@ -1,6 +1,6 @@
 //! Local speech-to-text with whisper.cpp, on one background thread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -20,6 +20,12 @@ pub struct MeetingJob {
     /// Where the audio starts, in samples since the recording began.
     pub start: u64,
     pub samples: Vec<f32>,
+}
+
+enum MeetingWork {
+    Piece(MeetingJob),
+    /// No more pieces of this meeting are coming.
+    End(String),
 }
 
 pub struct DictationJob {
@@ -42,7 +48,7 @@ const LOCK_AFTER: u32 = 3;
 
 #[derive(Clone)]
 pub struct Transcriber {
-    meeting_tx: Sender<MeetingJob>,
+    meeting_tx: Sender<MeetingWork>,
     dictation_tx: Sender<DictationJob>,
     pending: Arc<AtomicUsize>,
     choice: Arc<Mutex<ModelChoice>>,
@@ -61,6 +67,7 @@ impl Transcriber {
             main: None,
             hebrew: None,
             votes: HashMap::new(),
+            failed: HashSet::new(),
             warned_missing: false,
         };
         std::thread::Builder::new()
@@ -82,8 +89,17 @@ impl Transcriber {
     }
 
     pub fn submit(&self, job: MeetingJob) {
+        self.send(MeetingWork::Piece(job));
+    }
+
+    /// Call after a meeting's last piece: `AppEvent::Transcribed` follows once they're done.
+    pub fn end(&self, meeting_id: &str) {
+        self.send(MeetingWork::End(meeting_id.to_string()));
+    }
+
+    fn send(&self, work: MeetingWork) {
         self.pending.fetch_add(1, Ordering::Relaxed);
-        if self.meeting_tx.send(job).is_err() {
+        if self.meeting_tx.send(work).is_err() {
             self.pending.fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -112,11 +128,13 @@ struct Worker {
     hebrew: Option<(PathBuf, WhisperContext)>,
     /// For each meeting with candidate languages: summed probabilities and how many pieces.
     votes: HashMap<String, (Vec<f32>, u32)>,
+    /// Meetings with a piece that couldn't be transcribed.
+    failed: HashSet<String>,
     warned_missing: bool,
 }
 
 impl Worker {
-    fn run(mut self, meetings: Receiver<MeetingJob>, dictation: Receiver<DictationJob>) {
+    fn run(mut self, meetings: Receiver<MeetingWork>, dictation: Receiver<DictationJob>) {
         loop {
             if let Ok(job) = dictation.try_recv() {
                 let result = self.transcribe(&job.samples, true, None).map(|segs| {
@@ -129,14 +147,17 @@ impl Worker {
                 continue;
             }
             match meetings.recv_timeout(Duration::from_millis(40)) {
-                Ok(job) => {
-                    self.meeting(job);
+                Ok(work) => {
+                    match work {
+                        MeetingWork::Piece(job) => self.meeting(job),
+                        MeetingWork::End(meeting_id) => {
+                            self.votes.remove(&meeting_id);
+                            let complete = !self.failed.remove(&meeting_id);
+                            self.bus.send(AppEvent::Transcribed { meeting_id, complete });
+                        }
+                    }
                     // Whoever sees the lower count also finds the text already sent.
                     self.pending.fetch_sub(1, Ordering::Release);
-                    if self.pending.load(Ordering::Relaxed) == 0 {
-                        self.bus
-                            .send(AppEvent::Status(crate::lang::t("Transcript up to date", "התמליל מעודכן").into()));
-                    }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -166,6 +187,8 @@ impl Worker {
                 }
             }
             Err(e) => {
+                log::warn!("transcribing a piece of {}: {e:#}", job.meeting_id);
+                self.failed.insert(job.meeting_id);
                 if !self.warned_missing {
                     self.warned_missing = true;
                     self.bus.send(AppEvent::Error(crate::tr!(

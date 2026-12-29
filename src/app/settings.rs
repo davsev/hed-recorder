@@ -287,7 +287,7 @@ impl HedApp {
             let mut inside = vec![
                 (
                     t("Recording", "הקלטה"),
-                    t("Audio files in a folder", "קבצי אודיו בתיקייה").to_string(),
+                    t("Deleted once transcribed", "נמחקת אחרי התמלול").to_string(),
                 ),
                 (
                     t("Transcription", "תמלול"),
@@ -925,7 +925,7 @@ impl HedApp {
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), 46.0), ui::stacked(), |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui::name(ui, &short_path(&dir), mono(15.0), ui::TEXT);
-                        ui::help(ui, t("Each meeting is a folder with its notes, transcript and audio.", "כל פגישה היא תיקייה עם ההערות, התמליל וההקלטה."));
+                        ui::help(ui, t("Each meeting is a folder with its notes and transcript. The audio is deleted once it's transcribed.", "כל פגישה היא תיקייה עם ההערות והתמליל. ההקלטה נמחקת אחרי התמלול."));
                     });
                 });
             });
@@ -971,6 +971,45 @@ impl HedApp {
                 "לכל פגישה חוזרת יש תיקייה משלה. אם iCloud, OneDrive או Dropbox מסנכרנים את התיקייה שבחרת, גם אצלם יהיה עותק.",
             ),
         );
+        self.old_audio_row(ui);
+    }
+
+    /// Meetings from before audio was deleted: theirs goes only when the person says so.
+    fn old_audio_row(&mut self, ui: &mut egui::Ui) {
+        let n = self.old_audio.len();
+        if n == 0 {
+            return;
+        }
+        ui.add_space(8.0);
+        ui::para(
+            ui,
+            &tr!(
+                "Meetings from earlier versions that still have their audio: {n}",
+                "פגישות מגרסאות קודמות שההקלטה שלהן עדיין שמורה: {n}"
+            ),
+            15.0,
+            ui::SOFT,
+        );
+        ui::wrapped(ui, 44.0, |ui| {
+            if !self.confirm_old_audio {
+                let label = t("Delete their audio", "מחיקת ההקלטות שלהן");
+                let about = t(
+                    "The notes and transcripts stay",
+                    "ההערות והתמלילים נשארים",
+                );
+                if ui::tip(ui::button(ui, label, Kind::Outline), about).clicked() {
+                    self.confirm_old_audio = true;
+                }
+                return;
+            }
+            let label = t("Really delete the audio?", "למחוק באמת את ההקלטות?");
+            if ui::button(ui, label, Kind::Danger).clicked() {
+                self.delete_old_audio();
+            }
+            if ui::button(ui, t("Keep", "להשאיר"), Kind::Ghost).clicked() {
+                self.confirm_old_audio = false;
+            }
+        });
     }
 
     fn drive_settings(&mut self, ui: &mut egui::Ui) -> bool {
@@ -1067,8 +1106,8 @@ impl HedApp {
         ui::help(
             ui,
             t(
-                "Notes and transcripts go straight from this computer to a Hed folder in your own Drive, as Google Docs. The audio stays here. Hed can only see the files it made. If you edit a document in Drive, a later change in Hed replaces your edit.",
-                "ההערות והתמלילים עוברים ישירות מהמחשב הזה לתיקיית Hed ב-Drive שלך, כמסמכי Google Docs. ההקלטה נשארת כאן. Hed רואה רק קבצים שהוא יצר. אם עורכים מסמך ב-Drive, שינוי מאוחר יותר ב-Hed יחליף את העריכה.",
+                "Notes and transcripts go straight from this computer to a Hed folder in your own Drive, as Google Docs. The audio is never uploaded. Hed can only see the files it made. If you edit a document in Drive, a later change in Hed replaces your edit.",
+                "ההערות והתמלילים עוברים ישירות מהמחשב הזה לתיקיית Hed ב-Drive שלך, כמסמכי Google Docs. ההקלטה אף פעם לא נשלחת. Hed רואה רק קבצים שהוא יצר. אם עורכים מסמך ב-Drive, שינוי מאוחר יותר ב-Hed יחליף את העריכה.",
             ),
         );
         changed
