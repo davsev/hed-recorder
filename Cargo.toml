@@ -39,7 +39,10 @@ whisper-rs = { version = "0.16", features = ["log_backend", "metal"] }
 libc = "0.2"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSWorkspace", "libc"] }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSAppleEventManager", "NSAppleEventDescriptor", "NSArray", "NSString"] }
+objc2-foundation = { version = "0.3", features = ["NSDate", "NSError", "NSPredicate", "NSURL", "NSAppleEventManager", "NSAppleEventDescriptor", "NSArray", "NSString"] }
+# Reads who is in a meeting from the calendar.
+objc2-event-kit = { version = "0.3", default-features = false, features = ["std", "EKCalendar", "EKEventStore", "EKEvent", "EKCalendarItem", "EKObject", "EKParticipant", "EKTypes", "block2"] }
+block2 = "0.6"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 # The menu bar (or notification area) icon.

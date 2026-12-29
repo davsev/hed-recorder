@@ -34,7 +34,9 @@ work but want to keep the data themselves. Hed has no server and no account:
 
 - **Notices your calls.** When a meeting app or a browser starts using the microphone, a small
   window asks whether to record. The recording stops by itself when the call ends. Settings > Online
-  meetings can also make it record by itself, or turn this off. It works by looking at which
+  meetings can also make it record by itself, or turn this off. Under **Always record** you list
+  the ones to record without asking, by title or by a participant's name, email or company
+  domain. It works by looking at which
   app has the microphone open, on your computer; Hed never joins the call, so tell people
   you're recording.
 - **Always there.** Hed opens in the background when you sign in, and closing its window leaves
@@ -142,6 +144,13 @@ Chromium. `hed detect` prints what it sees.
 | macOS | 14.2 or newer | Google Meet, Teams and Slack, once Hed is allowed in Privacy & Security > Accessibility |
 | Windows | Nothing | Google Meet, Teams and Slack |
 | Linux | `pactl` (PulseAudio or PipeWire) | No; calls in a browser show the browser's name |
+
+Participants are known on macOS only, from the Calendar app. Turn on **Know who is in a call from
+Calendar** in Settings > Online meetings, and add your Google or other account under System
+Settings > Internet Accounts. Hed reads it on your Mac when a call starts. It takes the
+participants from an event only when the call clearly belongs to it: the same Meet link or title,
+or the only event now with a link to that meeting app. A call that isn't in the calendar is
+matched by its title alone.
 
 ### Recording the other people on the call
 

@@ -479,7 +479,10 @@ impl HedApp {
                 }
             }
         });
-        if self.settings.on_call == OnCall::Record {
+        if self.settings.on_call != OnCall::Record {
+            changed |= self.always_record(ui);
+        }
+        if self.settings.on_call == OnCall::Record || !self.settings.record_always.is_empty() {
             ui::warning(
                 ui,
                 t(
@@ -534,6 +537,141 @@ impl HedApp {
         ui::help(ui, calls_help());
         if let Some(note) = &self.calls_note {
             ui::para(ui, note, 14.0, ui::ORANGE);
+        }
+        changed
+    }
+
+    /// The calls to record without asking, by title or participant.
+    fn always_record(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.add_space(8.0);
+        let title = t("Always record, without asking", "להקליט תמיד, בלי לשאול");
+        ui::text(ui, title, font(16.0, Weight::Medium), ui::TEXT);
+        ui::help(
+            ui,
+            if cfg!(target_os = "macos") {
+                t(
+                    "Calls with one of these in their title, or in a participant's name or email. For everyone at a company, enter its domain, such as acme.com.",
+                    "שיחות שאחד מאלה מופיע בכותרת שלהן, או בשם או במייל של משתתף. כדי לכלול חברה שלמה כותבים את הדומיין שלה, למשל acme.com.",
+                )
+            } else {
+                t(
+                    "Calls with one of these in their title.",
+                    "שיחות שאחד מאלה מופיע בכותרת שלהן.",
+                )
+            },
+        );
+        let rules = &mut self.settings.record_always;
+        if !rules.is_empty() {
+            let mut remove = None;
+            list(ui, |ui| {
+                for (i, rule) in rules.iter().enumerate() {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+                    if i > 0 {
+                        let line = Stroke::new(1.0, ui::LINE);
+                        ui.painter().hline(rect.x_range(), rect.top(), line);
+                    }
+                    let inner = rect.shrink2(vec2(18.0, 4.0));
+                    let place = egui::UiBuilder::new()
+                        .id_salt(("rule", i))
+                        .max_rect(inner)
+                        .layout(ui::reading_end());
+                    let mut row = ui.new_child(place);
+                    let label = tr!("Remove {rule}", "הסרת {rule}");
+                    if ui::icon_button(&mut row, Icon::Close, &label).clicked() {
+                        remove = Some(i);
+                    }
+                    let rest = row.available_size();
+                    row.allocate_ui_with_layout(rest, ui::reading(), |ui| {
+                        ui::name(ui, rule, font(16.0, Weight::Regular), ui::TEXT);
+                    });
+                }
+            });
+            if let Some(i) = remove {
+                rules.remove(i);
+                changed = true;
+            }
+        }
+        ui::row(ui, 48.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let hint = if cfg!(target_os = "macos") {
+                t("Title, name or email", "כותרת, שם או מייל")
+            } else {
+                t("Title, such as Weekly sync", "כותרת, למשל פגישה שבועית")
+            };
+            let width = (ui.available_width() - 120.0).min(420.0);
+            let r = ui::field(ui, &mut self.new_rule, hint, width, false, false);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let typed = self.new_rule.trim().to_string();
+            let some = !typed.is_empty();
+            let add = t("Add", "הוספה");
+            let add = ui::button_with(ui, None, add, Kind::Outline, some, 48.0).clicked();
+            if some && (add || enter) {
+                self.new_rule.clear();
+                if !rules.contains(&typed) {
+                    rules.push(typed);
+                    changed = true;
+                }
+            }
+        });
+        #[cfg(target_os = "macos")]
+        {
+            changed |= self.calendar_setting(ui);
+        }
+        changed
+    }
+
+    #[cfg(target_os = "macos")]
+    fn calendar_setting(&mut self, ui: &mut egui::Ui) -> bool {
+        let changed = ui::switch_row(
+            ui,
+            &mut self.settings.use_calendar,
+            t(
+                "Know who is in a call from Calendar",
+                "לדעת מי בשיחה לפי היומן",
+            ),
+            t(
+                "Reads the Mac's Calendar app, only on this Mac.",
+                "קורא את אפליקציית היומן של המק, ורק על המק הזה.",
+            ),
+            |_| {},
+        );
+        if changed && self.settings.use_calendar {
+            ask_for_calendar(&self.bus);
+        }
+        if !self.settings.use_calendar {
+            ui::help(
+                ui,
+                t(
+                    "Without it, Hed knows only a call's title.",
+                    "בלי זה Hed יודע רק את כותרת השיחה.",
+                ),
+            );
+        } else if self.calendar_allowed {
+            ui::help(
+                ui,
+                t(
+                    "Use Google Calendar? Add your account in System Settings > Internet Accounts.",
+                    "משתמשים ב-Google Calendar? מוסיפים את החשבון תחת System Settings > Internet Accounts.",
+                ),
+            );
+        } else {
+            ui::para(
+                ui,
+                t(
+                    "macOS doesn't let Hed read the calendar. Allow full access for Hed under Privacy & Security > Calendars.",
+                    "ה-Mac לא מאפשר ל-Hed לקרוא את היומן. מאשרים ל-Hed גישה מלאה תחת Privacy & Security > Calendars.",
+                ),
+                14.0,
+                ui::ORANGE,
+            );
+            if small_button(ui, t("Open System Settings", "פתיחת הגדרות המערכת")).clicked()
+            {
+                open_url(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars",
+                );
+            }
         }
         changed
     }

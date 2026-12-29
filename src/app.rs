@@ -70,12 +70,20 @@ pub struct HedApp {
     session: Option<Session>,
     /// The online meeting going on now.
     call: Option<Call>,
+    /// Nothing was decided yet about recording that meeting.
+    undecided: bool,
     /// The recording is of an online meeting.
     records_call: bool,
     /// The recording started during a call, so it stops by itself after it.
     stops_with_call: bool,
+    /// The recording started without asking.
+    started_itself: bool,
     popup: Option<Popup>,
     calls_note: Option<String>,
+    /// The text being typed for a new kind of call to always record.
+    new_rule: String,
+    /// macOS lets Hed read the calendar.
+    calendar_allowed: bool,
     /// The menu bar icon; without one, closing the window has to end Hed.
     tray: Option<Tray>,
     /// The window is closed and Hed goes on in the background.
@@ -177,6 +185,11 @@ impl HedApp {
             Err(e) => (None, Some(e)),
         };
         calls::watch(shared_settings.clone(), bus.clone());
+        #[cfg(target_os = "macos")]
+        if settings.use_calendar && calls::calendar::not_asked() {
+            // A new version of Hed can lose the permission.
+            ask_for_calendar(&bus);
+        }
         let meetings = store::list(&settings.meetings_dir());
         let uploads = drive::start(bus.clone());
         let first_run = !models::is_downloaded(&settings.whisper_model);
@@ -202,10 +215,14 @@ impl HedApp {
             last_save: Instant::now(),
             session: None,
             call: None,
+            undecided: false,
             records_call: false,
             stops_with_call: false,
+            started_itself: false,
             popup: None,
             calls_note: None,
+            new_rule: String::new(),
+            calendar_allowed: calendar_allowed(),
             tray: Tray::new(),
             hidden: false,
             hide_first: hidden,
@@ -352,6 +369,7 @@ impl HedApp {
                     }
                 }
                 AppEvent::Call(call) => self.call_changed(call),
+                AppEvent::CalendarAllowed(allowed) => self.calendar_allowed = allowed,
                 AppEvent::CallsUnavailable(why) => self.calls_note = why,
                 AppEvent::Dictation(state) => {
                     if let DictationState::Pasted(text) = &state {
@@ -419,25 +437,33 @@ impl HedApp {
         let Some(call) = &self.call else {
             self.popup = (self.session.is_some()
                 && self.records_call
-                && self.settings.on_call != OnCall::Nothing)
+                && (self.settings.on_call != OnCall::Nothing || self.started_itself))
                 .then(|| Popup::Ended(self.stops_with_call.then(|| Instant::now() + STOPS_AFTER)));
             return;
         };
+        self.undecided |= is_new;
         if self.session.is_some() {
+            self.undecided = false;
             if matches!(self.popup, Some(Popup::Ended(_))) {
                 self.popup = None;
             }
             self.link_call();
             return;
         }
-        let waiting = is_new || self.popup == Some(Popup::Ask);
+        if !self.undecided {
+            return;
+        }
         // A browser on an unknown page may not be a meeting, so that always asks.
-        if waiting && self.settings.on_call == OnCall::Record && call.certain {
+        let by_itself = (self.settings.on_call == OnCall::Record && call.certain)
+            || calls::rules::wanted(&self.settings.record_always, call);
+        if by_itself {
+            self.undecided = false;
             self.start_meeting();
             if self.session.is_some() {
+                self.started_itself = true;
                 self.popup = Some(Popup::Started(Instant::now() + Duration::from_secs(8)));
             }
-        } else if waiting {
+        } else if self.settings.on_call != OnCall::Nothing {
             self.popup = Some(Popup::Ask);
         }
     }
@@ -686,7 +712,9 @@ impl HedApp {
                 self.popup = None;
                 self.levels.clear();
                 self.bar.started();
+                self.undecided = false;
                 self.records_call = false;
+                self.started_itself = false;
                 self.link_call();
                 self.stops_with_call = self.records_call;
                 self.dirty.insert(id.clone());
@@ -860,6 +888,7 @@ impl HedApp {
 
     fn open_settings(&mut self) {
         self.view = View::Settings;
+        self.calendar_allowed = calendar_allowed();
         self.inputs = audio::input_devices();
         self.outputs = audio::output_devices();
     }
@@ -884,6 +913,19 @@ impl HedApp {
             self.levels.pop_front();
         }
     }
+}
+
+fn calendar_allowed() -> bool {
+    #[cfg(target_os = "macos")]
+    return calls::calendar::allowed();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn ask_for_calendar(bus: &Bus) {
+    let bus = bus.clone();
+    calls::calendar::ask(move |allowed| bus.send(AppEvent::CalendarAllowed(allowed)));
 }
 
 fn open_path(path: &std::path::Path) {

@@ -44,6 +44,9 @@ pub enum AppEvent {
     Dictation(DictationState),
     /// An online meeting started or got a better name; `None` when it ended.
     Call(Option<Call>),
+    /// Whether macOS lets Hed read the calendar.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    CalendarAllowed(bool),
     /// Why meetings can't be noticed on this computer; `None` once they can.
     CallsUnavailable(Option<String>),
     /// Google sign-in finished: the account's address, or why it failed.

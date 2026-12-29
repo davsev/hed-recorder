@@ -14,5 +14,6 @@
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Hed records your side of meetings and your dictation. Audio stays on this Mac.</string>
   <key>NSAudioCaptureUsageDescription</key><string>Hed records what the other people on a call say so it can transcribe the meeting. Audio stays on this Mac.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Hed looks up who is in a meeting, to record the ones you chose. It only reads your calendar, on this Mac.</string>
 </dict>
 </plist>

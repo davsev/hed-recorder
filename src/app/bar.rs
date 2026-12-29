@@ -537,7 +537,10 @@ impl HedApp {
                 }
             }
             Do::Yes => self.stop_meeting(),
-            Do::No => self.popup = None,
+            Do::No => {
+                self.popup = None;
+                self.undecided = false;
+            }
             Do::Dismiss => self.error = None,
             Do::Close => {
                 self.bar.open = false;

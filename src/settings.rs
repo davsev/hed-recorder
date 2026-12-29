@@ -36,6 +36,10 @@ pub struct Settings {
     pub mic_device: Option<String>,
     pub system_audio: SystemAudio,
     pub on_call: OnCall,
+    /// Calls with one of these in their title or participants are recorded without asking.
+    pub record_always: Vec<String>,
+    /// Look up a call's title and participants in the Mac's Calendar.
+    pub use_calendar: bool,
     /// Open Hed, without its window, when the person signs in to the computer.
     pub open_at_login: bool,
     /// Closing the window leaves Hed in the menu bar.
@@ -78,6 +82,8 @@ impl Default for Settings {
                 SystemAudio::Off
             },
             on_call: OnCall::Ask,
+            record_always: Vec::new(),
+            use_calendar: false,
             open_at_login: true,
             keep_running: true,
             whisper_model: "small".into(),
