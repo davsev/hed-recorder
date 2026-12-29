@@ -10,7 +10,7 @@ use crate::settings::models_dir;
 pub const MODELS: &[(&str, &str, &str, &str)] = &[
     ("tiny", "75 MB", "Fastest, rough", "הכי מהיר, גס"),
     ("base", "142 MB", "Fast, OK", "מהיר, סביר"),
-    ("small", "466 MB", "Good balance (recommended)", "איזון טוב (מומלץ)"),
+    ("small", "466 MB", "Good balance, recommended", "איזון טוב, מומלץ"),
     ("medium", "1.5 GB", "Better, slower", "טוב יותר, איטי יותר"),
     ("large-v3-turbo", "1.6 GB", "Best, needs a fast computer", "הכי מדויק, דורש מחשב מהיר"),
     ("base.en", "142 MB", "English only, fast", "אנגלית בלבד, מהיר"),

@@ -33,7 +33,7 @@ Google needs to know which app is asking. A copy of Hed built without a client s
 6. Under [Clients](https://console.cloud.google.com/auth/clients), press **Create client** and
    choose **Desktop app**. Copy the client ID and the client secret right away: Google shows the
    full secret only once.
-7. In Hed, open Settings > Google Drive, paste them as **Client ID** and **Client secret**, and
+7. In Hed, open Settings > Files, paste them as **Client ID** and **Client secret**, and
    press **Connect Google Drive**.
 
 While the app's status is **Testing**, only its test users can sign in, and Google ends each

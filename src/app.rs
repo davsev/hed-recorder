@@ -123,8 +123,13 @@ pub struct HedApp {
     levels: VecDeque<(f32, Option<f32>)>,
     last_level: Instant,
     bar: bar::Bar,
-    /// The settings section to scroll to.
-    scroll_to: Option<settings::Section>,
+    /// The open page of the settings.
+    section: settings::Section,
+    /// The fields for the AI server's address and model are open.
+    edit_server: bool,
+    sound_test: Option<SoundTest>,
+    /// Who the last sound test heard.
+    heard: Option<Heard>,
     llm_test: LlmTest,
     ai_download: Option<AiDownload>,
     /// Why the last download of the built-in AI failed.
@@ -149,6 +154,26 @@ pub struct HedApp {
     /// Set while the browser is open for Google sign-in; setting it to true cancels.
     signing_in: Option<Arc<AtomicBool>>,
 }
+
+/// Listens to both sides, without recording, to show that they are heard.
+struct SoundTest {
+    mic: audio::Capture,
+    system: Option<audio::Capture>,
+    /// Why the computer can't be heard.
+    warning: Option<String>,
+    since: Instant,
+    heard: Heard,
+}
+
+#[derive(Clone, Copy)]
+struct Heard {
+    me: bool,
+    /// `None` when the other side isn't recorded.
+    them: Option<bool>,
+}
+
+/// The microphone isn't left open when someone forgets to stop the test.
+const TEST_LENGTH: Duration = Duration::from_secs(30);
 
 /// The built-in AI model being downloaded.
 struct AiDownload {
@@ -260,7 +285,14 @@ impl HedApp {
             levels: VecDeque::new(),
             last_level: Instant::now(),
             bar: bar::Bar::default(),
-            scroll_to: first_run.then_some(settings::Section::Transcription),
+            section: if first_run {
+                settings::Section::Transcription
+            } else {
+                settings::Section::General
+            },
+            edit_server: false,
+            sound_test: None,
+            heard: None,
             llm_test: LlmTest::No,
             ai_download: None,
             ai_error: None,
@@ -734,6 +766,7 @@ impl HedApp {
                 .into(),
             );
         }
+        self.sound_test = None;
         match Session::start(&self.settings, id.clone(), dir, self.transcriber.clone()) {
             Ok((session, warning)) => {
                 if let Some(w) = warning {
@@ -1085,8 +1118,58 @@ impl HedApp {
         self.view = View::Settings;
         self.calendar_allowed = calendar_allowed();
         self.find_old_audio();
+        self.heard = None;
+        self.refresh_devices();
+    }
+
+    fn refresh_devices(&mut self) {
         self.inputs = audio::input_devices();
         self.outputs = audio::output_devices();
+    }
+
+    /// Starts listening to the chosen devices, instead of the ones being tested before.
+    fn test_sound(&mut self) {
+        self.sound_test = None;
+        self.heard = None;
+        self.levels.clear();
+        let mic = match audio::open_mic(self.settings.mic_device.as_deref()) {
+            Ok(mic) => mic,
+            Err(e) => {
+                self.error = Some(format!("{e:#}"));
+                return;
+            }
+        };
+        let (system, warning) = match audio::open_system(&self.settings.system_audio) {
+            Ok(system) => (system, None),
+            Err(e) => (None, Some(format!("{e:#}"))),
+        };
+        let them = (system.is_some() || warning.is_some()).then_some(false);
+        self.sound_test = Some(SoundTest {
+            mic,
+            system,
+            warning,
+            since: Instant::now(),
+            heard: Heard { me: false, them },
+        });
+    }
+
+    fn end_sound_test(&mut self) {
+        if let Some(test) = self.sound_test.take() {
+            self.heard = Some(test.heard);
+            self.levels.clear();
+        }
+    }
+
+    /// The test ends by itself, and as soon as its page isn't open any more.
+    fn watch_sound_test(&mut self) {
+        let Some(test) = &self.sound_test else { return };
+        let open = self.view == View::Settings
+            && self.section == settings::Section::Recording
+            && !self.hidden
+            && self.session.is_none();
+        if !open || test.since.elapsed() > TEST_LENGTH {
+            self.end_sound_test();
+        }
     }
 
     /// Keeps the last moments' loudness for the sound waves.
@@ -1096,6 +1179,13 @@ impl HedApp {
             (loud(self.dictation.level()), None)
         } else if let Some(s) = &self.session {
             let (me, them) = s.levels();
+            (loud(me), them.map(loud))
+        } else if let Some(test) = &mut self.sound_test {
+            let (me, them) = (test.mic.listen(), test.system.as_ref().map(|s| s.listen()));
+            test.heard.me |= me > audio::SILENCE;
+            if them.is_some_and(|level| level > audio::SILENCE) {
+                test.heard.them = Some(true);
+            }
             (loud(me), them.map(loud))
         } else {
             return;
@@ -1173,6 +1263,7 @@ impl eframe::App for HedApp {
         self.handle_events();
         self.popup_timers();
         self.run_in_background(ctx);
+        self.watch_sound_test();
         self.sample_levels();
         let told = matches!(self.dictation_state, DictationState::Pasted(_) | DictationState::Failed(_));
         if told && self.dictation_since.elapsed() > Duration::from_secs(2) {
@@ -1195,6 +1286,7 @@ impl eframe::App for HedApp {
             || self.dictation_state != DictationState::Idle
             || self.download.is_some()
             || self.ai_download.is_some()
+            || self.sound_test.is_some()
             || self.popup.is_some();
         // Minimising the window sends no event everywhere, so look now and then.
         ctx.request_repaint_after(Duration::from_millis(if busy { 100 } else { 500 }));

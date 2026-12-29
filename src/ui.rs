@@ -36,8 +36,6 @@ pub const WARN: Color32 = rgb(0xFFC94D);
 pub const RED: Color32 = rgb(0xFF5F6B);
 /// Selected text.
 const SELECTION: Color32 = rgb(0x246851);
-const WARN_BG: Color32 = rgb(0x292512);
-const WARN_TEXT: Color32 = rgb(0xFFE7A6);
 
 pub fn install(ctx: &egui::Context) {
     crate::fonts::install(ctx);
@@ -110,37 +108,6 @@ pub fn wrapped<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R
         .inner
 }
 
-/// Cells of equal width, as many beside each other as fit at `min` wide.
-pub fn grid(ui: &mut Ui, min: f32, gap: f32, count: usize, mut cell: impl FnMut(&mut Ui, usize)) {
-    let full = ui.available_width();
-    let columns = (((full + gap) / (min + gap)).floor() as usize).clamp(1, count.max(1));
-    let width = (full - gap * (columns - 1) as f32) / columns as f32;
-    for start in (0..count).step_by(columns) {
-        let area = Rect::from_min_size(ui.cursor().left_top(), vec2(full, 0.0));
-        let mut height: f32 = 0.0;
-        for i in start..(start + columns).min(count) {
-            let offset = (i - start) as f32 * (width + gap);
-            let x = if rtl() {
-                area.right() - offset - width
-            } else {
-                area.left() + offset
-            };
-            let rect = Rect::from_min_size(pos2(x, area.top()), vec2(width, f32::INFINITY));
-            let builder = UiBuilder::new()
-                .id_salt(("cell", i))
-                .max_rect(rect)
-                .layout(stacked());
-            let mut child = ui.new_child(builder);
-            cell(&mut child, i);
-            height = height.max(child.min_rect().height());
-        }
-        ui.allocate_space(vec2(full, height));
-        if start + columns < count {
-            ui.add_space(gap - ui.spacing().item_spacing.y);
-        }
-    }
-}
-
 pub fn card<R>(
     ui: &mut Ui,
     fill: Color32,
@@ -199,12 +166,6 @@ pub fn name(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Response {
     line(ui, &shown, font, color, None)
 }
 
-pub fn warning(ui: &mut Ui, text: &str) {
-    card(ui, WARN_BG, 12, Margin::symmetric(18, 14), |ui| {
-        para(ui, text, 16.0, WARN_TEXT)
-    });
-}
-
 pub fn tip(response: Response, text: &str) -> Response {
     response.on_hover_ui(|ui| {
         self::text(ui, text, font(14.0, Weight::Regular), TEXT);
@@ -222,7 +183,6 @@ pub enum Icon {
     Check,
     Sliders,
     Down,
-    Folder,
     Close,
 }
 
@@ -296,25 +256,6 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.circle_stroke(at(8.0, 17.0), 2.6 * scale, stroke);
         }
         Icon::Down => path(&[(6.0, 9.5), (12.0, 15.5), (18.0, 9.5)], false),
-        Icon::Folder => path(
-            &[
-                (3.0, 6.5),
-                (3.4, 5.4),
-                (4.5, 5.0),
-                (9.0, 5.0),
-                (11.2, 7.5),
-                (19.5, 7.5),
-                (20.6, 7.9),
-                (21.0, 9.0),
-                (21.0, 18.0),
-                (20.6, 19.1),
-                (19.5, 19.5),
-                (4.5, 19.5),
-                (3.4, 19.1),
-                (3.0, 18.0),
-            ],
-            true,
-        ),
     }
 }
 
@@ -663,82 +604,92 @@ pub fn tabs<T: Copy + PartialEq>(ui: &mut Ui, current: T, tabs: &[(T, String)]) 
     picked
 }
 
-fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
-    let (rect, mut response) = ui.allocate_exact_size(vec2(52.0, 44.0), Sense::click());
-    if response.clicked() {
-        *on = !*on;
-        response.mark_changed();
+/// The title of a setting with a line under it, at the reading side of `area`. Returns how
+/// high they are.
+fn titled(ui: &mut Ui, area: Rect, title: &str, about: (&str, Color32)) -> f32 {
+    let builder = UiBuilder::new()
+        .id_salt(title)
+        .max_rect(area)
+        .layout(stacked());
+    let mut child = ui.new_child(builder);
+    child.spacing_mut().item_spacing.y = 0.0;
+    if about.0.is_empty() {
+        // On one line with the control.
+        child.add_space(12.0);
     }
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, label));
-    let track = Rect::from_center_size(rect.center(), vec2(52.0, 30.0));
+    para_with(&mut child, title, font(16.0, Weight::Medium), TEXT);
+    if !about.0.is_empty() {
+        para(&mut child, about.0, 14.0, about.1);
+    }
+    child.min_rect().bottom() - area.top()
+}
+
+/// The part of `area` at the reading side, `width` wide, going down as far as needed.
+fn beside(area: Rect, width: f32) -> Rect {
+    let x = if rtl() { area.right() - width } else { area.left() };
+    Rect::from_min_size(pos2(x, area.top()), vec2(width, f32::INFINITY))
+}
+
+/// A setting: its title, and `add` draws the control at the far side, or below when the
+/// window is narrow.
+pub fn setting<R>(
+    ui: &mut Ui,
+    title: &str,
+    about: (&str, Color32),
+    width: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    const GAP: f32 = 24.0;
+    let full = ui.available_width();
+    let area = Rect::from_min_size(ui.cursor().left_top(), vec2(full, 0.0));
+    let fits = full - width - GAP >= 180.0;
+    let room = if fits { full - width - GAP } else { full };
+    let text = titled(ui, beside(area, room), title, about);
+    let width = width.min(full);
+    let (top, layout) = if fits {
+        (area.top(), reading_end())
+    } else {
+        (area.top() + text + 4.0, reading())
+    };
+    let x = if rtl() == fits { area.left() } else { area.right() - width };
+    let place = Rect::from_min_size(pos2(x, top), vec2(width, 48.0));
+    let builder = UiBuilder::new()
+        .id_salt((title, "control"))
+        .max_rect(place)
+        .layout(layout);
+    let result = add(&mut ui.new_child(builder));
+    let bottom = place.bottom().max(area.top() + text);
+    ui.allocate_space(vec2(full, bottom - area.top()));
+    result
+}
+
+/// A setting to turn on or off; a click anywhere on its line does it. True when changed.
+pub fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, about: &str) -> bool {
+    let full = ui.available_width();
+    let area = Rect::from_min_size(ui.cursor().left_top(), vec2(full, 0.0));
+    let text = titled(ui, beside(area, full - 76.0), title, (about, MUTED));
+    let (rect, _) = ui.allocate_exact_size(vec2(full, text.max(48.0)), Sense::hover());
+    let id = ui.scope_id().with((title, "switch"));
+    let line = rect.expand2(vec2(12.0, 6.0));
+    let response = ui.interact(line, id, Sense::click());
+    let changed = response.clicked();
+    if changed {
+        *on = !*on;
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, title));
+    hover(ui, &response, line, 10.0);
+    let size = vec2(52.0, 30.0);
+    let x = if rtl() { rect.left() } else { rect.right() - size.x };
+    let track = Rect::from_min_size(pos2(x, rect.top() + 9.0), size);
     ui.painter()
         .rect_filled(track, 15.0, if *on { ACCENT } else { FIELD });
-    hover(ui, &response, track, 15.0);
     let how = ui.ctx().animate_bool(response.id, *on);
     let how = if rtl() { 1.0 - how } else { how };
     let x = egui::lerp(track.left() + 15.0..=track.right() - 15.0, how);
     ui.painter()
         .circle_filled(pos2(x, track.center().y), 11.0, if *on { BG } else { TEXT });
-    pointer(response)
-}
-
-/// A switch with what it does next to it; `end` draws at the far side. True when changed.
-pub fn switch_row(
-    ui: &mut Ui,
-    on: &mut bool,
-    title: &str,
-    about: &str,
-    end: impl FnOnce(&mut Ui),
-) -> bool {
-    row(ui, 56.0, |ui| {
-        ui.spacing_mut().item_spacing.x = 16.0;
-        let changed = switch(ui, on, title).changed();
-        let rest = vec2(ui.available_width(), 56.0);
-        ui.allocate_ui_with_layout(rest, reading_end(), |ui| {
-            end(ui);
-            let size = vec2(ui.available_width(), 46.0);
-            ui.allocate_ui_with_layout(size, stacked(), |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                text(ui, title, font(16.0, Weight::Medium), TEXT);
-                help(ui, about);
-            });
-        });
-        changed
-    })
-}
-
-fn radio(painter: &Painter, center: Pos2, on: bool) {
-    painter.circle_stroke(center, 8.5, Stroke::new(1.5, if on { ACCENT } else { GRIP }));
-    if on {
-        painter.circle_filled(center, 5.0, ACCENT);
-    }
-}
-
-/// One row of a list to pick from. `rest` draws what follows the circle. True when clicked.
-pub fn radio_row(
-    ui: &mut Ui,
-    on: bool,
-    last: bool,
-    label: &str,
-    rest: impl FnOnce(&mut Ui),
-) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, label));
-    if on {
-        ui.painter().rect_filled(rect, 0.0, RAISED);
-    }
-    hover(ui, &response, rect, 0.0);
-    if !last {
-        ui.painter()
-            .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, LINE));
-    }
-    let inner = rect.shrink2(vec2(18.0, 0.0));
-    let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(reading()));
-    child.spacing_mut().item_spacing.x = 14.0;
-    let (circle, _) = child.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-    radio(child.painter(), circle.center(), on);
-    rest(&mut child);
-    pointer(response).clicked()
+    pointer(response);
+    changed
 }
 
 fn edge(focused: bool) -> Stroke {
@@ -791,7 +742,11 @@ pub fn field(
     if !secret {
         edit = edit.layouter(&mut lay);
     }
-    let response = ui.put(rect.shrink2(vec2(14.0, 0.0)), edit);
+    // In a child of its own, so that what follows starts after the frame, not the text.
+    let inside = UiBuilder::new()
+        .max_rect(rect.shrink2(vec2(14.0, 0.0)))
+        .layout(Layout::centered_and_justified(egui::Direction::TopDown));
+    let response = ui.new_child(inside).add(edit);
     if around.clicked() {
         response.request_focus();
     }
@@ -806,13 +761,6 @@ pub fn field(
         ),
     );
     response
-}
-
-/// A labelled text field over the full width.
-pub fn labelled(ui: &mut Ui, label: &str, value: &mut String, secret: bool) -> bool {
-    text(ui, label, font(16.0, Weight::Medium), TEXT);
-    let width = ui.available_width();
-    field(ui, value, "", width, true, secret).changed()
 }
 
 /// A drop-down list. `add` draws the options, with `option`.

@@ -27,8 +27,8 @@ work but want to keep the data themselves. Hed has no server and no account:
 - AI notes, questions and dictation tidy-up use the AI built into Hed, on your computer. If you
   pick a hosted provider such as Groq or OpenAI in Settings, the text they work on (your
   transcript and notes) is sent to that provider. Automatic summaries use Hed's built-in AI
-  by default. For any other server (even localhost), enable **Allow automatic summaries on
-  this server** in Settings > AI notes explicitly. Upgrading or changing the server never
+  by default. For any other server (even localhost), turn on **Also with** that
+  server in Settings > Summary explicitly. Upgrading or changing the server never
   grants that permission; manual summaries remain available.
 - If you connect Google Drive, a copy of the notes and transcripts goes to your own Drive.
 - Otherwise Hed goes online only to download the speech and AI models you choose.
@@ -36,15 +36,15 @@ work but want to keep the data themselves. Hed has no server and no account:
 ## What it does
 
 - **Notices your calls.** When a meeting app or a browser starts using the microphone, a small
-  window asks whether to record. The recording stops by itself when the call ends. Settings > Online
-  meetings can also make it record by itself, or turn this off. Under **Always record** you list
+  window asks whether to record. The recording stops by itself when the call ends. Settings >
+  Recording can also make it record by itself, or turn this off. Under **Always record** you list
   the ones to record without asking, by title or by a participant's name, email or company
   domain. It works by looking at which
   app has the microphone open, on your computer; Hed never joins the call, so tell people
   you're recording.
 - **Always there.** Hed opens in the background when you sign in, and closing its window leaves
   it in the menu bar (Windows: near the clock). Its icon there opens it, starts or stops a
-  recording, and quits. Settings > Online meetings turns either off. On Linux closing the window
+  recording, and quits. Settings > General turns either off. On Linux closing the window
   quits, so minimise it instead. Quit Hed before you replace it with a newer version.
 - **Works without a call too.** **New meeting** records what your microphone hears, for a
   conversation in the room.
@@ -56,7 +56,7 @@ work but want to keep the data themselves. Hed has no server and no account:
 - **Live transcript** a few seconds behind the conversation, in 99 languages, detected
   automatically.
 - **Calls in Hebrew and English.** Choose "Hebrew or English (detects each call)" in Settings: each
-  call is detected as one or the other. Turn on ivrit.ai's Hebrew model for much better
+  call is detected as one or the other. Turn on **More accurate Hebrew** for much better
   Hebrew from [ivrit.ai](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml); English
   calls keep the regular model. Hebrew shows right to left in notes and transcripts.
 - **A small window during calls.** It opens over your other apps when a call starts and closes when
@@ -126,7 +126,7 @@ To check a download, compare it with `SHA256SUMS.txt` on the releases page.
 3. After your first meeting, open **Summary** and press **Download and write the summary**. Hed
    downloads its AI once (4.6 GB, or 2.8 GB on computers with less than 12 GB of memory) and
    writes the summary when it's done. Nothing else to install. From then on every meeting is
-   summarised by itself when it ends using the built-in AI; Settings > AI notes can turn that off.
+   summarised by itself when it ends using the built-in AI; Settings > Summary can turn that off.
 4. Join a call and press **Record** when Hed asks, or press **New meeting** any time.
 
 ### The AI that writes the notes
@@ -137,7 +137,7 @@ newer, or Windows 10, or Linux. Macs with Apple silicon use the graphics chip. E
 processor does the work, so a long meeting can take many minutes. It gives its memory back
 after five minutes without work.
 
-Prefer another one? Settings > AI notes also has Ollama and LM Studio, which run on your computer,
+Prefer another one? Settings > Summary also has Ollama and LM Studio, which run on your computer,
 and Groq and OpenAI, which get your transcript and notes and need an API key.
 
 ### Which calls Hed notices
@@ -153,7 +153,7 @@ Chromium. `hed detect` prints what it sees.
 | Linux | `pactl` (PulseAudio or PipeWire) | No; calls in a browser show the browser's name |
 
 Participants are known on macOS only, from the Calendar app. Turn on **Know who is in a call from
-Calendar** in Settings > Online meetings, and add your Google or other account under System
+Calendar** in Settings > Recording, and add your Google or other account under System
 Settings > Internet Accounts. Hed reads it on your Mac when a call starts. It takes the
 participants from an event only when the call clearly belongs to it: the same Meet link or title,
 or the only event now with a link to that meeting app. A call that isn't in the calendar is
@@ -168,6 +168,7 @@ matched by its title alone.
 | Older macOS | Install a loopback driver such as BlackHole, and pick it in Settings > Recording. |
 | Linux | Pick the **Monitor of …** input of your speakers in Settings > Recording. |
 
+**Test the sound** in Settings > Recording shows whether both sides are heard, without recording.
 Headphones give the cleanest transcript. On macOS, dictation needs Hed allowed in
 Privacy & Security > Accessibility so it can paste. On Linux, the global shortcut needs X11.
 

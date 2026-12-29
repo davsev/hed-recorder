@@ -101,6 +101,12 @@ impl Capture {
         self.level.clone()
     }
 
+    /// How loud it is now, throwing the sound itself away.
+    pub fn listen(&self) -> f32 {
+        self.take();
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
     pub fn take(&self) -> Vec<f32> {
         self.buffer
             .lock()
@@ -269,7 +275,8 @@ pub struct Chunker {
 }
 
 const WINDOW: usize = (RATE / 10) as usize; // 100 ms
-const SILENCE: f32 = 0.002;
+/// Anything quieter is silence.
+pub const SILENCE: f32 = 0.002;
 
 impl Chunker {
     pub fn new(min_secs: f32, max_secs: f32) -> Self {
