@@ -488,6 +488,49 @@ impl HedApp {
                 ),
             );
         }
+        ui.add_space(8.0);
+        ui::para(
+            ui,
+            t(
+                "Hed can only notice a call while it's running:",
+                "Hed יכול לזהות שיחה רק כשהוא פועל:",
+            ),
+            16.0,
+            ui::MUTED,
+        );
+        if ui::switch_row(
+            ui,
+            &mut self.settings.open_at_login,
+            t("Open when the computer starts", "פתיחה כשהמחשב נדלק"),
+            t(
+                "Hed starts in the background when you sign in, without its window.",
+                "Hed עולה ברקע כשנכנסים למחשב, בלי לפתוח חלון.",
+            ),
+            |_| {},
+        ) {
+            crate::background::login::set(self.settings.open_at_login);
+            changed = true;
+        }
+        if self.tray.is_some() {
+            let (title, about) = if cfg!(target_os = "macos") {
+                (
+                    t("Stay in the menu bar", "להישאר בשורת התפריטים"),
+                    t(
+                        "Closing the window doesn't close Hed. To close it, use its icon at the top of the screen.",
+                        "סגירת החלון לא סוגרת את Hed. כדי לסגור אותו, לוחצים על האייקון שלו למעלה.",
+                    ),
+                )
+            } else {
+                (
+                    t("Stay near the clock", "להישאר ליד השעון"),
+                    t(
+                        "Closing the window doesn't close Hed. To close it, right-click its icon near the clock.",
+                        "סגירת החלון לא סוגרת את Hed. כדי לסגור אותו, לוחצים לחיצה ימנית על האייקון שלו ליד השעון.",
+                    ),
+                )
+            };
+            changed |= ui::switch_row(ui, &mut self.settings.keep_running, title, about, |_| {});
+        }
         ui::help(ui, calls_help());
         if let Some(note) = &self.calls_note {
             ui::para(ui, note, 14.0, ui::ORANGE);
@@ -1159,18 +1202,18 @@ fn system_audio_help() -> &'static str {
 fn calls_help() -> &'static str {
     if cfg!(target_os = "macos") {
         t(
-            "Hed has to be open. It only looks at which app is using the microphone, on this Mac. To also see the meeting's name in a browser, allow Hed in Privacy & Security > Accessibility.",
-            "Hed צריך להיות פתוח. הוא בודק רק איזו אפליקציה משתמשת במיקרופון, על המק הזה. כדי לראות גם את שם הפגישה בדפדפן, מאשרים את Hed תחת Privacy & Security > Accessibility.",
+            "Hed only looks at which app is using the microphone, on this Mac. To also see the meeting's name in a browser, allow Hed in Privacy & Security > Accessibility.",
+            "Hed בודק רק איזו אפליקציה משתמשת במיקרופון, על המק הזה. כדי לראות גם את שם הפגישה בדפדפן, מאשרים את Hed תחת Privacy & Security > Accessibility.",
         )
     } else if cfg!(target_os = "linux") {
         t(
-            "Hed has to be open. It only looks at which app is using the microphone, on this computer. In a browser it can't tell which site the call is on, so it asks.",
-            "Hed צריך להיות פתוח. הוא בודק רק איזו אפליקציה משתמשת במיקרופון, על המחשב הזה. בדפדפן אי אפשר לדעת באיזה אתר השיחה, ולכן הוא שואל.",
+            "Hed only looks at which app is using the microphone, on this computer. In a browser it can't tell which site the call is on, so it asks.",
+            "Hed בודק רק איזו אפליקציה משתמשת במיקרופון, על המחשב הזה. בדפדפן אי אפשר לדעת באיזה אתר השיחה, ולכן הוא שואל.",
         )
     } else {
         t(
-            "Hed has to be open. It only looks at which app is using the microphone and the title of its window, on this computer.",
-            "Hed צריך להיות פתוח. הוא בודק רק איזו אפליקציה משתמשת במיקרופון ומה כותרת החלון שלה, על המחשב הזה.",
+            "Hed only looks at which app is using the microphone and the title of its window, on this computer.",
+            "Hed בודק רק איזו אפליקציה משתמשת במיקרופון ומה כותרת החלון שלה, על המחשב הזה.",
         )
     }
 }

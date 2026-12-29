@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::audio::{self, DeviceInfo};
+use crate::background::{self, Ask, Tray};
 use crate::bus::{AppEvent, Bus, DictationState};
 use crate::calls::{self, Call};
 use crate::dictation;
@@ -74,6 +75,13 @@ pub struct HedApp {
     started_itself: bool,
     popup: Option<Popup>,
     calls_note: Option<String>,
+    /// The menu bar icon; without one, closing the window has to end Hed.
+    tray: Option<Tray>,
+    /// The window is closed and Hed goes on in the background.
+    hidden: bool,
+    /// Started in the background: close the window as soon as it exists.
+    hide_first: bool,
+    quitting: bool,
     view: View,
     tab: Tab,
     status: String,
@@ -142,7 +150,7 @@ const DRIVE_PAUSE: Duration = Duration::from_secs(10);
 const DRIVE_RETRY: Duration = Duration::from_secs(300);
 
 impl HedApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, hidden: bool) -> Self {
         crate::ui::install(&cc.egui_ctx);
         let mut settings = Settings::load();
         if settings.leave_missing_ollama(local_ai::ollama_answers)
@@ -151,6 +159,8 @@ impl HedApp {
             log::warn!("saving settings: {e}");
         }
         lang::set(settings.interface);
+        background::start(&cc.egui_ctx);
+        background::login::set(settings.open_at_login);
         let (tx, rx) = channel();
         let bus = Bus::new(tx, cc.egui_ctx.clone());
         let transcriber = Transcriber::start(model_choice(&settings), bus.clone());
@@ -195,6 +205,10 @@ impl HedApp {
             started_itself: false,
             popup: None,
             calls_note: None,
+            tray: Tray::new(),
+            hidden: false,
+            hide_first: hidden,
+            quitting: false,
             tab: Tab::Notes,
             error: None,
             writing_notes: HashSet::new(),
@@ -447,6 +461,61 @@ impl HedApp {
             self.dirty.insert(id);
         }
         self.records_call = true;
+    }
+
+    fn close_window(&mut self, ctx: &egui::Context) {
+        if self.tray.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            return;
+        }
+        self.hidden = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        background::show_in_dock(false);
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.hidden) {
+            background::show_in_dock(true);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// Closing, hiding and showing the window, and what the menu bar icon asks for.
+    fn run_in_background(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.hide_first) {
+            self.close_window(ctx);
+        }
+        for ask in background::asked() {
+            match ask {
+                Ask::Show => self.show_window(ctx),
+                Ask::Record if self.session.is_some() => self.stop_meeting(),
+                Ask::Record => {
+                    self.start_meeting();
+                    if self.session.is_none() {
+                        // The window says why.
+                        self.show_window(ctx);
+                    }
+                }
+                Ask::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing && !self.quitting && self.settings.keep_running && self.tray.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_window(ctx);
+        }
+        let recording = self.session.is_some();
+        if let Some(tray) = &mut self.tray {
+            tray.update(recording);
+        }
+        if self.bar.shown {
+            background::float_over_full_screen();
+        }
     }
 
     fn popup_timers(&mut self) {
@@ -865,6 +934,7 @@ impl eframe::App for HedApp {
         let before = self.popup;
         self.handle_events();
         self.popup_timers();
+        self.run_in_background(ctx);
         self.sample_levels();
         let told = matches!(self.dictation_state, DictationState::Pasted(_) | DictationState::Failed(_));
         if told && self.dictation_since.elapsed() > Duration::from_secs(2) {

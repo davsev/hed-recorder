@@ -36,6 +36,10 @@ pub struct Settings {
     pub mic_device: Option<String>,
     pub system_audio: SystemAudio,
     pub on_call: OnCall,
+    /// Open Hed, without its window, when the person signs in to the computer.
+    pub open_at_login: bool,
+    /// Closing the window leaves Hed in the menu bar.
+    pub keep_running: bool,
     /// Whisper model name, such as `small` or `base.en`.
     pub whisper_model: String,
     /// Spoken language code (`en`, `es`…), `auto`, or candidates such as `he,en`: then each
@@ -74,6 +78,8 @@ impl Default for Settings {
                 SystemAudio::Off
             },
             on_call: OnCall::Ask,
+            open_at_login: true,
+            keep_running: true,
             whisper_model: "small".into(),
             language: "auto".into(),
             hebrew_model: false,

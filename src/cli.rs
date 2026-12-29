@@ -16,7 +16,8 @@ const USAGE: &str = "Usage:
   hed transcribe <file.wav> [--model <name or path>] [--language <code, or candidates like he,en>]
   hed notes <meeting folder>            write AI notes for a recorded meeting
   hed list                              list saved meetings
-  hed detect                            show which apps use the microphone, and any call";
+  hed detect                            show which apps use the microphone, and any call
+  hed quit                              close the Hed that is running";
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let settings = Settings::load();
@@ -66,6 +67,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         "detect" => {
             print!("{}", crate::calls::report()?);
+            Ok(())
+        }
+        "quit" => {
+            crate::background::tell_running(true);
             Ok(())
         }
         "-h" | "--help" | "help" => {

@@ -477,7 +477,7 @@ impl HedApp {
             self.bar_panel(ui, Rect::from_min_size(min, PANEL));
         }
         if let Some(action) = wanted {
-            self.bar_do(ui.ctx(), action);
+            self.bar_do(action);
         }
     }
 
@@ -567,9 +567,9 @@ impl HedApp {
         None
     }
 
-    fn bar_do(&mut self, ctx: &egui::Context, action: Do) {
+    fn bar_do(&mut self, action: Do) {
         match action {
-            Do::OpenHed => show_hed(ctx),
+            Do::OpenHed => show_hed(),
             Do::Dictate => {
                 self.dictation.press();
                 focus::give_back();
@@ -636,7 +636,7 @@ impl HedApp {
                 }
                 if ui::icon_button(ui, Icon::Sliders, t("Settings", "הגדרות")).clicked() {
                     self.open_settings();
-                    show_hed(ui.ctx());
+                    show_hed();
                 }
                 let size = vec2(ui.available_width(), 50.0);
                 ui.allocate_ui_with_layout(size, ui::stacked(), |ui| {
@@ -795,9 +795,8 @@ fn window_place(anchor: Pos2, bar: f32, open: bool, screen: Option<Vec2>) -> (Re
     (rect, centre - min.x)
 }
 
-fn show_hed(ctx: &egui::Context) {
-    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
-    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+fn show_hed() {
+    background::ask(Ask::Show);
 }
 
 /// A rounded surface with a shadow and a thin edge.

@@ -37,6 +37,10 @@ work but want to keep the data themselves. Hed has no server and no account:
   meetings can also make it record by itself, or turn this off. It works by looking at which
   app has the microphone open, on your computer; Hed never joins the call, so tell people
   you're recording.
+- **Always there.** Hed opens in the background when you sign in, and closing its window leaves
+  it in the menu bar (Windows: near the clock). Its icon there opens it, starts or stops a
+  recording, and quits. Settings > Online meetings turns either off. On Linux closing the window
+  quits, so minimise it instead. Quit Hed before you replace it with a newer version.
 - **Works without a call too.** **New meeting** records what your microphone hears, for a
   conversation in the room.
 - **Meeting notes.** Type a few words while you listen. Afterwards, **Write notes with AI**
@@ -130,7 +134,7 @@ and Groq and OpenAI, which get your transcript and notes and need an API key.
 
 Zoom, Teams, Slack huddles, Webex, Discord, FaceTime, WhatsApp, Telegram, Signal, GoTo and
 RingCentral as apps, and calls in Chrome, Safari, Edge, Firefox, Brave, Arc, Dia, Opera, Vivaldi and
-Chromium. Hed has to be open. `hed detect` prints what it sees.
+Chromium. `hed detect` prints what it sees.
 
 | System | Needs | Knows the meeting's name |
 | --- | --- | --- |
@@ -152,7 +156,7 @@ Privacy & Security > Accessibility so it can paste. On Linux, the global shortcu
 
 ## Build it yourself
 
-Needs [Rust](https://rustup.rs) 1.88+, CMake and a C++ compiler. On Debian or Ubuntu also:
+Needs [Rust](https://rustup.rs) 1.92+, CMake and a C++ compiler. On Debian or Ubuntu also:
 
 ```sh
 sudo apt-get install cmake clang libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev \
@@ -174,6 +178,7 @@ Apple Silicon Macs use the GPU (Metal) automatically.
 hed transcribe call.wav --language es   # print a transcript of any WAV file
 hed notes ~/Documents/Hed/2026-12-17_10-00-00   # write AI notes for a meeting
 hed list                                # saved meetings
+hed quit                                # close the Hed that is running
 hed detect                              # who is using the microphone now, and any call
 ```
 
@@ -199,7 +204,7 @@ call ┘                                                               │
 `src/audio.rs` captures and resamples, `src/session.rs` writes the WAVs and cuts the audio at
 pauses, `src/transcribe.rs` runs Whisper on one background thread (dictation goes first),
 `src/drive.rs` copies transcripts to Google Drive, `src/llm.rs` asks the AI for notes, `src/local_ai.rs`
-downloads and runs the built-in one, `src/calls/` notices online meetings, `src/dictation.rs` handles the
+downloads and runs the built-in one, `src/calls/` notices online meetings, `src/background/` keeps Hed running, `src/dictation.rs` handles the
 shortcut and pasting. `src/app.rs` holds the app's state and `src/app/` draws it: the main window,
 the settings and the small bar, with the colours and controls in `src/ui.rs`. Interface texts are
 written in both languages side by side, `t("New meeting", "פגישה חדשה")` (`src/lang.rs`).

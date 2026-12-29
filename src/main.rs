@@ -2,6 +2,7 @@
 
 mod app;
 mod audio;
+mod background;
 mod bidi;
 mod bus;
 mod calls;
@@ -34,7 +35,8 @@ fn main() -> eframe::Result {
     // Route whisper.cpp's own messages through `log` instead of printing them.
     whisper_rs::install_logging_hooks();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !args.is_empty() {
+    let hidden = args == [background::FLAG];
+    if !args.is_empty() && !hidden {
         let result = cli::run(&args);
         local_ai::stop();
         std::process::exit(match result {
@@ -44,6 +46,12 @@ fn main() -> eframe::Result {
                 1
             }
         });
+    }
+    if !background::only_copy() {
+        if !hidden {
+            background::tell_running(false);
+        }
+        return Ok(());
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -58,6 +66,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Hed",
         options,
-        Box::new(|cc| Ok(Box::new(app::HedApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(app::HedApp::new(cc, hidden)))),
     )
 }
