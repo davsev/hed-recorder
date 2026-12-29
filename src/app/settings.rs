@@ -842,6 +842,17 @@ impl HedApp {
             ui::MUTED,
         );
         ui.add_space(8.0);
+        changed |= ui::switch_row(
+            ui,
+            &mut self.settings.auto_summary,
+            t("Write the summary when a meeting ends", "לכתוב סיכום בסוף כל פגישה"),
+            t(
+                "It starts by itself once the transcript is finished.",
+                "הכתיבה מתחילה לבד כשהתמלול מסתיים.",
+            ),
+            |_| {},
+        );
+        ui.add_space(8.0);
         let current = self.settings.llm_base_url.trim().trim_end_matches('/').to_string();
         ui::grid(ui, 150.0, 10.0, PROVIDERS.len(), |ui, i| {
             let (name, url, model) = PROVIDERS[i];

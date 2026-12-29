@@ -58,6 +58,8 @@ pub struct Settings {
     pub llm_api_key: String,
     /// Hed used to need Ollama; whether settings from then were already looked at.
     pub ollama_checked: bool,
+    /// Write the summary when a meeting ends, without being asked.
+    pub auto_summary: bool,
     /// Push-to-talk dictation into any app.
     pub dictation_enabled: bool,
     /// Tidy dictated text with the AI model before pasting.
@@ -93,6 +95,7 @@ impl Default for Settings {
             llm_model: local_ai::Model::for_this_computer().id.into(),
             llm_api_key: String::new(),
             ollama_checked: false,
+            auto_summary: true,
             dictation_enabled: true,
             dictation_ai_cleanup: false,
             data_dir: None,
