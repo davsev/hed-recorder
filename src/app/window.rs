@@ -862,7 +862,7 @@ impl HedApp {
             15.0,
             ui::MUTED,
         );
-        if self.settings.auto_summary {
+        if self.settings.automatic_summary_allowed() {
             ui::para(
                 ui,
                 t(

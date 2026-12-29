@@ -26,7 +26,10 @@ work but want to keep the data themselves. Hed has no server and no account:
 - Speech becomes text on your computer. The audio is never sent anywhere.
 - AI notes, questions and dictation tidy-up use the AI built into Hed, on your computer. If you
   pick a hosted provider such as Groq or OpenAI in Settings, the text they work on (your
-  transcript and notes) is sent to that provider.
+  transcript and notes) is sent to that provider. Automatic summaries use Hed's built-in AI
+  by default. For any other server (even localhost), enable **Allow automatic summaries on
+  this server** in Settings > AI notes explicitly. Upgrading or changing the server never
+  grants that permission; manual summaries remain available.
 - If you connect Google Drive, a copy of the notes and transcripts goes to your own Drive.
 - Otherwise Hed goes online only to download the speech and AI models you choose.
 
@@ -123,7 +126,7 @@ To check a download, compare it with `SHA256SUMS.txt` on the releases page.
 3. After your first meeting, open **Summary** and press **Download and write the summary**. Hed
    downloads its AI once (4.6 GB, or 2.8 GB on computers with less than 12 GB of memory) and
    writes the summary when it's done. Nothing else to install. From then on every meeting is
-   summarised by itself when it ends; Settings > AI notes can turn that off.
+   summarised by itself when it ends using the built-in AI; Settings > AI notes can turn that off.
 4. Join a call and press **Record** when Hed asks, or press **New meeting** any time.
 
 ### The AI that writes the notes

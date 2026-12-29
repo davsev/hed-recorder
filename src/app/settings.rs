@@ -847,8 +847,8 @@ impl HedApp {
             &mut self.settings.auto_summary,
             t("Write the summary when a meeting ends", "לכתוב סיכום בסוף כל פגישה"),
             t(
-                "It starts by itself once the transcript is finished.",
-                "הכתיבה מתחילה לבד כשהתמלול מסתיים.",
+                "Built-in AI starts automatically; other servers require separate permission.",
+                "ה-AI המובנה מופעל אוטומטית; שרתים אחרים דורשים אישור נפרד.",
             ),
             |_| {},
         );
@@ -859,6 +859,7 @@ impl HedApp {
             let on = current == url;
             if provider_card(ui, name, is_local(url), on) && !on {
                 self.settings.llm_base_url = url.into();
+                self.settings.set_external_auto_summary_allowed(false);
                 self.settings.llm_model = if url == local_ai::ADDRESS {
                     local_ai::Model::for_this_computer().id.into()
                 } else {
@@ -888,6 +889,7 @@ impl HedApp {
             );
         }
         ui.add_space(8.0);
+        let previous_endpoint = self.settings.llm_base_url.clone();
         ui::grid(ui, 240.0, 20.0, if local { 2 } else { 3 }, |ui, i| {
             let s = &mut self.settings;
             changed |= match i {
@@ -901,6 +903,26 @@ impl HedApp {
                 _ => ui::labelled(ui, t("API key", "מפתח API"), &mut s.llm_api_key, true),
             };
         });
+        if previous_endpoint != self.settings.llm_base_url {
+            self.settings.set_external_auto_summary_allowed(false);
+        }
+        if self.settings.built_in_ai().is_none() && !self.settings.llm_base_url.trim().is_empty() {
+            ui.add_space(8.0);
+            let mut allowed = self.settings.external_auto_summary_allowed();
+            if ui::switch_row(
+                ui,
+                &mut allowed,
+                t("Allow automatic summaries on this server", "לאפשר סיכומים אוטומטיים בשרת הזה"),
+                t(
+                    "Allows sending pending and future transcripts and notes without a click.",
+                    "מאפשר שליחת תמלילים והערות ממתינים ועתידיים ללא לחיצה נוספת.",
+                ),
+                |_| {},
+            ) {
+                self.settings.set_external_auto_summary_allowed(allowed);
+                changed = true;
+            }
+        }
         if changed {
             self.llm_test = LlmTest::No;
         }

@@ -333,8 +333,13 @@ impl HedApp {
                         Ok(()) => {
                             self.status =
                                 t("The AI is ready.", "ה-AI מוכן.").into();
-                            for id in waiting {
-                                self.write_notes(&id);
+                            // These summaries were requested for the built-in model.
+                            // Do not send them to an external server if the provider was
+                            // changed while the model was downloading.
+                            if self.settings.built_in_ai().is_some() {
+                                for id in waiting {
+                                    self.write_notes(&id);
+                                }
                             }
                         }
                         Err(e) => self.ai_error = Some(e),
@@ -771,7 +776,7 @@ impl HedApp {
                     self.meeting_mut(&id).unwrap().series = Some(series);
                 }
             }
-            if self.settings.auto_summary {
+            if self.settings.automatic_summary_allowed() {
                 if let Some(m) = self.meeting_mut(&id) {
                     m.summary_due = true;
                 }
@@ -787,7 +792,7 @@ impl HedApp {
 
     /// Whether this meeting's summary will be written without anyone asking.
     fn summary_coming(&self, m: &Meeting) -> bool {
-        m.summary_due && self.settings.auto_summary
+        m.summary_due && self.settings.automatic_summary_allowed()
     }
 
     /// Writes the next summary that is due, one at a time and not while recording, so the
@@ -809,7 +814,7 @@ impl HedApp {
         if !m.worth_summary() {
             m.summary_due = false;
             self.dirty.insert(id);
-        } else if self.settings.auto_summary && self.missing_ai().is_none() {
+        } else if self.settings.automatic_summary_allowed() && self.missing_ai().is_none() {
             self.write(&id);
         }
     }
@@ -866,6 +871,7 @@ impl HedApp {
     fn set_up_ai(&mut self, write: Option<&str>) {
         if self.settings.built_in_ai().is_none() {
             self.settings.llm_base_url = local_ai::ADDRESS.into();
+            self.settings.set_external_auto_summary_allowed(false);
             self.settings.llm_model = local_ai::Model::for_this_computer().id.into();
             self.llm_test = LlmTest::No;
             self.apply_settings();
@@ -935,7 +941,7 @@ impl HedApp {
         match session::retranscribe(&dir, id, &self.transcriber) {
             Ok(n) => {
                 self.status = tr!("Transcribing {n} pieces of audio…", "מתמלל {n} קטעי שמע…");
-                let auto = self.settings.auto_summary;
+                let auto = self.settings.automatic_summary_allowed();
                 if let Some(m) = self.meeting_mut(id) {
                     m.transcribed = false;
                     m.summary_due = auto && m.enhanced.is_none();

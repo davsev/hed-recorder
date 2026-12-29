@@ -60,6 +60,9 @@ pub struct Settings {
     pub ollama_checked: bool,
     /// Write the summary when a meeting ends, without being asked.
     pub auto_summary: bool,
+    /// Explicit permission for automatic summaries at this external server address.
+    /// Missing in older settings: never infer permission from the master switch.
+    pub external_auto_summary_endpoint: Option<String>,
     /// Push-to-talk dictation into any app.
     pub dictation_enabled: bool,
     /// Tidy dictated text with the AI model before pasting.
@@ -96,6 +99,7 @@ impl Default for Settings {
             llm_api_key: String::new(),
             ollama_checked: false,
             auto_summary: true,
+            external_auto_summary_endpoint: None,
             dictation_enabled: true,
             dictation_ai_cleanup: false,
             data_dir: None,
@@ -146,6 +150,7 @@ impl Settings {
             self.llm_base_url == "http://localhost:11434/v1" && self.llm_model == "llama3.2";
         if untouched && !ollama_answers() {
             self.llm_base_url = local_ai::ADDRESS.into();
+            self.set_external_auto_summary_allowed(false);
             self.llm_model = local_ai::Model::for_this_computer().id.into();
         }
         true
@@ -160,6 +165,34 @@ impl Settings {
             local_ai::Model::find(self.llm_model.trim())
                 .unwrap_or_else(local_ai::Model::for_this_computer),
         )
+    }
+
+    /// The endpoint must match the address actually used by LlmConfig. Even loopback
+    /// servers can proxy requests elsewhere, so only Hed's built-in AI is trusted by default.
+    fn external_endpoint(&self) -> Option<&str> {
+        let endpoint = self.llm_base_url.trim().trim_end_matches('/');
+        (!endpoint.is_empty() && self.built_in_ai().is_none() && endpoint != local_ai::ADDRESS)
+            .then_some(endpoint)
+    }
+
+    pub fn external_auto_summary_allowed(&self) -> bool {
+        self.external_endpoint().is_some_and(|endpoint| {
+            self.external_auto_summary_endpoint.as_deref() == Some(endpoint)
+        })
+    }
+
+    pub fn set_external_auto_summary_allowed(&mut self, allowed: bool) {
+        self.external_auto_summary_endpoint = if allowed {
+            self.external_endpoint().map(str::to_owned)
+        } else {
+            None
+        };
+    }
+
+    /// Gate every unattended summary; manually requested summaries remain available.
+    pub fn automatic_summary_allowed(&self) -> bool {
+        self.auto_summary
+            && (self.built_in_ai().is_some() || self.external_auto_summary_allowed())
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -196,6 +229,56 @@ mod tests {
             r#"{{"llm_base_url":"http://localhost:11434/v1","llm_model":"{model}"}}"#
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn older_cloud_settings_never_inherit_automatic_consent() {
+        for url in [
+            "https://api.openai.com/v1",
+            "https://api.groq.com/openai/v1",
+            "http://localhost:11434/v1",
+            "https://example.invalid/v1",
+        ] {
+            for master in ["", ",\"auto_summary\":true", ",\"auto_summary\":false"] {
+                let s: Settings = serde_json::from_str(&format!(
+                    r#"{{"llm_base_url":"{url}"{master}}}"#
+                ))
+                .unwrap();
+                assert!(!s.automatic_summary_allowed());
+                assert!(!s.external_auto_summary_allowed());
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_external_consent_is_endpoint_scoped_and_revocable() {
+        let mut s: Settings = serde_json::from_str(
+            r#"{"llm_base_url":"https://example.invalid/v1/", "auto_summary":true}"#
+        )
+        .unwrap();
+        assert!(!s.automatic_summary_allowed());
+        s.set_external_auto_summary_allowed(true);
+        assert!(s.automatic_summary_allowed());
+        let mut s: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(s.automatic_summary_allowed());
+        s.auto_summary = false;
+        assert!(!s.automatic_summary_allowed());
+        s.auto_summary = true;
+        s.llm_base_url = "https://other.invalid/v1".into();
+        assert!(!s.automatic_summary_allowed());
+        s.set_external_auto_summary_allowed(true);
+        assert!(s.automatic_summary_allowed());
+        s.set_external_auto_summary_allowed(false);
+        assert!(!s.automatic_summary_allowed());
+    }
+
+    #[test]
+    fn local_ai_still_summarises_automatically_unless_disabled() {
+        let mut s = Settings::default();
+        assert!(s.automatic_summary_allowed());
+        assert!(!s.external_auto_summary_allowed());
+        s.auto_summary = false;
+        assert!(!s.automatic_summary_allowed());
     }
 
     #[test]
