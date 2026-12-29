@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
+use crate::calls::calendar::is_code;
 use crate::lang::{date_time, t};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,10 +123,13 @@ impl Meeting {
     pub fn set_call(&mut self, app: &str, title: Option<&str>) {
         let when = date_time(&self.created);
         let auto = |app: Option<&str>, title: Option<&str>| {
-            title.map_or_else(
-                || format!("{} {when}", app.unwrap_or(t("Meeting", "פגישה"))),
-                String::from,
-            )
+            let app = app.unwrap_or(t("Meeting", "פגישה"));
+            match title {
+                // Google Meet's code for a call without a name says nothing by itself.
+                Some(code) if is_code(code) => format!("{app} {code}"),
+                Some(title) => title.to_string(),
+                None => format!("{app} {when}"),
+            }
         };
         if self.title == auto(self.call_app.as_deref(), self.call_title.as_deref()) {
             self.title = auto(Some(app), title);
@@ -495,6 +499,8 @@ mod tests {
         let mut m = Meeting::new();
         m.set_call("Google Meet", None);
         assert!(m.title.starts_with("Google Meet "), "{}", m.title);
+        m.set_call("Google Meet", Some("abc-defg-hij"));
+        assert_eq!(m.title, "Google Meet abc-defg-hij");
         m.set_call("Google Meet", Some("Weekly sync"));
         assert_eq!(m.title, "Weekly sync");
         m.title = "Mine".into();

@@ -88,6 +88,8 @@ pub struct HedApp {
     started_itself: bool,
     popup: Option<Popup>,
     calls_note: Option<String>,
+    /// Hed can read a call's title from its window.
+    titles_allowed: bool,
     /// The text being typed for a new kind of call to always record.
     new_rule: String,
     /// macOS lets Hed read the calendar.
@@ -233,6 +235,7 @@ impl HedApp {
             started_itself: false,
             popup: None,
             calls_note: None,
+            titles_allowed: true,
             new_rule: String::new(),
             calendar_allowed: calendar_allowed(),
             tray: Tray::new(),
@@ -400,6 +403,7 @@ impl HedApp {
                 }
                 AppEvent::Call(call) => self.call_changed(call),
                 AppEvent::CalendarAllowed(allowed) => self.calendar_allowed = allowed,
+                AppEvent::TitlesAllowed(allowed) => self.titles_allowed = allowed,
                 AppEvent::CallsUnavailable(why) => self.calls_note = why,
                 AppEvent::Dictation(state) => {
                     if let DictationState::Pasted(text) = &state {

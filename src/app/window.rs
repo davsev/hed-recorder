@@ -289,6 +289,7 @@ impl HedApp {
                     self.start_meeting();
                 }
             }
+            self.titles_request(ui);
             ui.add_space(28.0);
             ui::heading(ui, t("Dictation", "הכתבה"));
             ui::para(

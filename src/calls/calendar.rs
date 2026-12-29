@@ -34,7 +34,7 @@ const SERVICES: &[(&str, &str)] = &[
 ];
 
 /// "abc-defg-hij", which Google Meet shows for a meeting without a name.
-pub(super) fn is_code(title: &str) -> bool {
+pub fn is_code(title: &str) -> bool {
     let parts: Vec<&str> = title.split('-').collect();
     parts.iter().map(|p| p.len()).eq([3, 4, 3])
         && parts

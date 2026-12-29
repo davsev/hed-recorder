@@ -53,6 +53,8 @@ pub enum AppEvent {
     /// Whether macOS lets Hed read the calendar.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     CalendarAllowed(bool),
+    /// Whether macOS lets Hed read window titles, where a call's title is.
+    TitlesAllowed(bool),
     /// Why meetings can't be noticed on this computer; `None` once they can.
     CallsUnavailable(Option<String>),
     /// Google sign-in finished: the account's address, or why it failed.
