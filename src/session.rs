@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::{self, Capture, Chunker, RATE};
 use crate::settings::Settings;
-use crate::store::Speaker;
+use crate::store::{Meeting, Speaker};
 use crate::transcribe::{MeetingJob, Transcriber};
 
 pub const MIC_WAV: &str = "mic.wav";
@@ -140,6 +140,7 @@ fn pump(
     meeting_id: String,
     transcriber: Transcriber,
 ) {
+    let mut flushed = Instant::now();
     loop {
         let stopping = stop.load(Ordering::Relaxed);
         let mut fresh: Vec<Vec<f32>> = sources
@@ -181,6 +182,15 @@ fn pump(
         if stopping {
             break;
         }
+        // Keeps the files readable if Hed is killed: the length is in their header.
+        if flushed.elapsed() > Duration::from_secs(5) {
+            flushed = Instant::now();
+            for src in &mut sources {
+                if let Err(e) = src.wav.flush() {
+                    log::warn!("saving the recording: {e}");
+                }
+            }
+        }
         std::thread::sleep(Duration::from_millis(200));
     }
     for mut src in sources {
@@ -196,6 +206,39 @@ fn pump(
             log::warn!("closing the recording: {e}");
         }
     }
+    transcriber.end(&meeting_id);
+}
+
+/// The audio files a meeting has.
+pub fn audio_files(dir: &Path) -> Vec<PathBuf> {
+    [MIC_WAV, SYSTEM_WAV]
+        .map(|f| dir.join(f))
+        .into_iter()
+        .filter(|p| p.exists())
+        .collect()
+}
+
+pub fn delete_audio(dir: &Path) -> std::io::Result<()> {
+    audio_files(dir).iter().try_for_each(std::fs::remove_file)
+}
+
+/// Saves a meeting whose audio was transcribed, then deletes the audio. It stays when a piece
+/// failed or no words came out, because then it's the only record of the meeting. Returns
+/// whether it was deleted.
+pub fn finish(m: &mut Meeting, root: &Path, complete: bool) -> anyhow::Result<bool> {
+    m.transcribed = complete;
+    m.save(root)?;
+    if !m.drop_audio || !complete || m.transcript.is_empty() {
+        return Ok(false);
+    }
+    let dir = m.dir(root);
+    // The transcript has to be on the disk itself before the audio goes.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("meeting.json"))?
+        .sync_all()?;
+    delete_audio(&dir)?;
+    Ok(true)
 }
 
 /// Sends a meeting's saved audio for transcription again. Returns how many pieces were sent.
@@ -204,34 +247,130 @@ pub fn retranscribe(
     meeting_id: &str,
     transcriber: &Transcriber,
 ) -> anyhow::Result<usize> {
-    let mut sent = 0;
+    let mut pieces = Vec::new();
     for (file, speaker) in [(MIC_WAV, Speaker::Me), (SYSTEM_WAV, Speaker::Them)] {
         let path = dir.join(file);
         if !path.exists() {
             continue;
         }
         let mut reader = hound::WavReader::open(&path)?;
-        let samples: Vec<f32> = reader
+        let samples = reader
             .samples::<i16>()
-            .filter_map(Result::ok)
-            .map(|s| s as f32 / i16::MAX as f32)
-            .collect();
+            .map(|s| s.map(|v| v as f32 / i16::MAX as f32))
+            .collect::<Result<Vec<f32>, _>>()?;
         let mut chunker = Chunker::new(MIN, MAX);
         let mut chunks = chunker.push(&samples);
         chunks.extend(chunker.flush());
-        for chunk in chunks {
-            transcriber.submit(MeetingJob {
-                meeting_id: meeting_id.to_string(),
-                speaker,
-                start: chunk.start,
-                samples: chunk.samples,
-            });
-            sent += 1;
-        }
+        pieces.extend(chunks.into_iter().map(|chunk| MeetingJob {
+            meeting_id: meeting_id.to_string(),
+            speaker,
+            start: chunk.start,
+            samples: chunk.samples,
+        }));
     }
     anyhow::ensure!(
-        sent > 0 || dir.join(MIC_WAV).exists(),
-        "This meeting has no saved audio"
+        !pieces.is_empty(),
+        if audio_files(dir).is_empty() {
+            crate::lang::t("This meeting has no saved audio", "לפגישה הזו אין הקלטה שמורה")
+        } else {
+            crate::lang::t("No speech was found in the audio", "לא נמצא דיבור בהקלטה")
+        }
     );
+    let sent = pieces.len();
+    for piece in pieces {
+        transcriber.submit(piece);
+    }
+    transcriber.end(meeting_id);
     Ok(sent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bus::{AppEvent, Bus};
+    use crate::store::Segment;
+    use crate::transcribe::ModelChoice;
+
+    fn recorded(name: &str) -> (PathBuf, Meeting) {
+        let root = std::env::temp_dir().join(format!("hed-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let m = Meeting::new();
+        m.save(&root).unwrap();
+        for file in [MIC_WAV, SYSTEM_WAV] {
+            let mut wav = wav_writer(&m.dir(&root).join(file)).unwrap();
+            for i in 0..RATE * 8 {
+                wav.write_sample(((i % 100) * 100) as i16).unwrap();
+            }
+            wav.finalize().unwrap();
+        }
+        (root, m)
+    }
+
+    fn say(m: &mut Meeting) {
+        m.add_segment(Segment {
+            start_ms: 0,
+            end_ms: 1000,
+            speaker: Speaker::Me,
+            text: "hello".into(),
+        });
+    }
+
+    #[test]
+    fn audio_goes_only_once_a_whole_transcript_is_saved() {
+        let (root, mut m) = recorded("finish");
+        let audio = |m: &Meeting| audio_files(&m.dir(&root)).len();
+
+        // Nothing was heard.
+        assert!(!finish(&mut m, &root, true).unwrap());
+        assert_eq!(audio(&m), 2);
+        // Part of it failed.
+        say(&mut m);
+        assert!(!finish(&mut m, &root, false).unwrap());
+        assert_eq!(audio(&m), 2);
+
+        assert!(finish(&mut m, &root, true).unwrap());
+        assert_eq!(audio(&m), 0);
+        let saved = &crate::store::list(&root)[0];
+        assert_eq!(saved.transcript.len(), 1);
+        assert!(saved.transcribed);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn meetings_from_older_versions_keep_their_audio() {
+        let (root, m) = recorded("older");
+        let path = m.dir(&root).join("meeting.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("drop_audio");
+        json.as_object_mut().unwrap().remove("transcribed");
+        std::fs::write(&path, json.to_string()).unwrap();
+
+        let mut m = crate::store::list(&root).remove(0);
+        say(&mut m);
+        assert!(!finish(&mut m, &root, true).unwrap());
+        assert_eq!(audio_files(&m.dir(&root)).len(), 2);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_missing_speech_model_is_reported_as_incomplete() {
+        let (root, m) = recorded("no-model");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let choice = ModelChoice {
+            path: root.join("none.bin"),
+            language: "en".into(),
+            hebrew_path: None,
+        };
+        let transcriber = Transcriber::start(choice, Bus::new(tx, egui::Context::default()));
+        assert!(retranscribe(&m.dir(&root), &m.id, &transcriber).unwrap() >= 2);
+        let complete = loop {
+            match rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                AppEvent::Transcribed { complete, .. } => break complete,
+                _ => continue,
+            }
+        };
+        assert!(!complete);
+        std::fs::remove_dir_all(&root).ok();
+    }
 }

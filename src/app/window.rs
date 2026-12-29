@@ -364,6 +364,8 @@ impl HedApp {
                     self.recording_row(ui, &mut action);
                 }
                 ui.add_space(6.0);
+                let has_audio = !session::audio_files(&self.meetings[idx].dir(&root)).is_empty();
+                let transcribing = self.transcribing.contains_key(&id);
                 ui::wrapped(ui, 44.0, |ui| {
                     let written = self.meetings[idx].enhanced.is_some();
                     // An empty summary tab has this button itself.
@@ -391,13 +393,16 @@ impl HedApp {
                     if recording {
                         return;
                     }
-                    let again = ui::button(ui, t("Transcribe again", "תמלול מחדש"), Kind::Outline);
-                    let about = t(
-                        "Run the saved audio through the speech model again",
-                        "הרצת ההקלטה השמורה שוב דרך מודל התמלול",
-                    );
-                    if ui::tip(again, about).clicked() {
-                        action = Some("retranscribe");
+                    // The audio is deleted once it's transcribed.
+                    if has_audio && !transcribing {
+                        let again = ui::button(ui, t("Transcribe again", "תמלול מחדש"), Kind::Outline);
+                        let about = t(
+                            "Run the saved audio through the speech model again",
+                            "הרצת ההקלטה השמורה שוב דרך מודל התמלול",
+                        );
+                        if ui::tip(again, about).clicked() {
+                            action = Some("retranscribe");
+                        }
                     }
                     if self.confirm_delete.as_deref() == Some(id.as_str()) {
                         if ui::button(ui, t("Really delete?", "למחוק באמת?"), Kind::Danger)
@@ -424,6 +429,15 @@ impl HedApp {
                     );
                 }
                 changed |= self.filing_row(ui, idx);
+                if has_audio && !recording && !transcribing && self.meetings[idx].drop_audio {
+                    ui::help(
+                        ui,
+                        t(
+                            "The transcript is empty or not complete, so the audio is still saved. It's deleted once Transcribe again works.",
+                            "התמליל ריק או לא שלם, ולכן ההקלטה עדיין שמורה. היא תימחק אחרי תמלול מחדש שמצליח.",
+                        ),
+                    );
+                }
                 self.pending_line(ui);
                 ui.add_space(4.0);
                 let mut tabs = meeting_tabs(recording);

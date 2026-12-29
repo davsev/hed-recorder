@@ -1,4 +1,5 @@
-//! Meetings on disk: one folder per meeting with `meeting.json`, `notes.md` and the audio.
+//! Meetings on disk: one folder per meeting with `meeting.json`, `notes.md` and, until
+//! it is transcribed, the audio.
 //! Meetings of a series (a recurring meeting) sit together in a folder named after it.
 
 use std::path::{Path, PathBuf};
@@ -68,6 +69,13 @@ pub struct Meeting {
     pub drive_hash: Option<String>,
     #[serde(default)]
     pub drive_link: Option<String>,
+    /// Delete the audio once it is transcribed. False for meetings from before Hed did that:
+    /// their audio stays until the person deletes it.
+    #[serde(default)]
+    pub drop_audio: bool,
+    /// All of the audio went through the speech model.
+    #[serde(default)]
+    pub transcribed: bool,
     /// The folder this meeting is in now, relative to the data folder: empty, or a series
     /// folder. It catches up with `series` in `settle`.
     #[serde(skip)]
@@ -96,6 +104,8 @@ impl Meeting {
             drive: false,
             drive_hash: None,
             drive_link: None,
+            drop_audio: true,
+            transcribed: false,
             place: String::new(),
         }
     }

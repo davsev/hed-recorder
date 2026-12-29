@@ -23,7 +23,7 @@ use crate::local_ai;
 use crate::models;
 use crate::session::{self, Session};
 use crate::settings::{OnCall, Settings};
-use crate::store::{self, Meeting};
+use crate::store::{self, Meeting, Segment};
 use crate::tr;
 use crate::transcribe::{ModelChoice, Transcriber};
 
@@ -65,6 +65,14 @@ pub struct HedApp {
     transcriber: Transcriber,
     meetings: Vec<Meeting>,
     dirty: HashSet<String>,
+    /// Meetings whose audio is being transcribed, live or again, with the transcript they
+    /// had before.
+    transcribing: HashMap<String, Vec<Segment>>,
+    /// Unfinished transcripts that were already tried again.
+    retried: HashSet<String>,
+    /// Meetings from before audio was deleted that still have theirs.
+    old_audio: Vec<String>,
+    confirm_old_audio: bool,
     last_save: Instant,
     session: Option<Session>,
     /// The online meeting going on now.
@@ -179,7 +187,7 @@ impl HedApp {
         let meetings = store::list(&settings.meetings_dir());
         let uploads = drive::start(bus.clone());
         let first_run = !models::is_downloaded(&settings.whisper_model);
-        Self {
+        let mut app = Self {
             view: if first_run {
                 View::Settings
             } else {
@@ -198,6 +206,10 @@ impl HedApp {
             drive_queue: drive_ids(&meetings),
             meetings,
             dirty: HashSet::new(),
+            transcribing: HashMap::new(),
+            retried: HashSet::new(),
+            old_audio: Vec::new(),
+            confirm_old_audio: false,
             last_save: Instant::now(),
             session: None,
             call: None,
@@ -242,7 +254,9 @@ impl HedApp {
             drive_error: None,
             drive_wait: Instant::now(),
             signing_in: None,
-        }
+        };
+        app.finish_transcripts();
+        app
     }
 
     fn root(&self) -> std::path::PathBuf {
@@ -279,6 +293,9 @@ impl HedApp {
                         self.dirty.insert(meeting_id);
                     }
                 }
+                AppEvent::Transcribed { meeting_id, complete } => {
+                    self.transcribed(&meeting_id, complete)
+                }
                 AppEvent::Status(s) => self.status = s,
                 AppEvent::LlmTested(result) => {
                     self.llm_test = match result {
@@ -313,6 +330,8 @@ impl HedApp {
                     self.download = None;
                     self.status = tr!("The {name} speech model is ready.", "מודל התמלול {name} מוכן.");
                     self.transcriber.set_choice(model_choice(&self.settings));
+                    self.retried.clear();
+                    self.finish_transcripts();
                 }
                 AppEvent::Enhanced { meeting_id, text } => {
                     self.writing_notes.remove(&meeting_id);
@@ -619,6 +638,8 @@ impl HedApp {
         self.meetings = store::list(&self.root());
         self.drive_queue = drive_ids(&self.meetings);
         self.series_filter = None;
+        self.find_old_audio();
+        self.finish_transcripts();
         self.status = tr!(
             "Meetings are now saved in {}. Earlier ones are still in {}.",
             "הפגישות נשמרות מעכשיו ב-{}. הקודמות נשארו ב-{}.",
@@ -665,9 +686,9 @@ impl HedApp {
             self.error = Some(
                 t(
                     "The speech model isn't downloaded yet, so there will be no live transcript. The \
-                     audio is still saved; download the model in Settings and press \"Transcribe again\".",
-                    "מודל התמלול עוד לא הורד, ולכן לא יהיה תמליל בזמן אמת. ההקלטה עצמה נשמרת. אפשר \
-                     להוריד את המודל בהגדרות וללחוץ על \"תמלול מחדש\".",
+                     audio is kept until then: download the model in Settings and Hed writes the transcript.",
+                    "מודל התמלול עוד לא הורד, ולכן לא יהיה תמליל בזמן אמת. ההקלטה נשמרת עד אז: \
+                     אחרי שהמודל יורד בהגדרות, Hed כותב את התמליל.",
                 )
                 .into(),
             );
@@ -682,6 +703,7 @@ impl HedApp {
                     None => tr!("Recording {}", "מקליט את {}", session.mic_name),
                 };
                 self.session = Some(session);
+                self.transcribing.insert(id.clone(), Vec::new());
                 self.meetings.insert(0, meeting);
                 self.popup = None;
                 self.levels.clear();
@@ -814,21 +836,126 @@ impl HedApp {
     }
 
     fn retranscribe(&mut self, id: &str) {
+        if self.transcribing.contains_key(id) {
+            return;
+        }
+        if !models::is_downloaded(&self.settings.whisper_model) {
+            self.error = Some(
+                t(
+                    "Download a speech model in Settings first.",
+                    "קודם צריך להוריד מודל תמלול בהגדרות.",
+                )
+                .into(),
+            );
+            return;
+        }
+        let root = self.root();
+        let Some(dir) = self.meeting(id).map(|m| m.dir(&root)) else {
+            return;
+        };
+        match session::retranscribe(&dir, id, &self.transcriber) {
+            Ok(n) => {
+                self.status = tr!("Transcribing {n} pieces of audio…", "מתמלל {n} קטעי שמע…");
+                if let Some(m) = self.meeting_mut(id) {
+                    m.transcribed = false;
+                    let old = std::mem::take(&mut m.transcript);
+                    self.transcribing.insert(id.to_string(), old);
+                }
+                self.dirty.insert(id.to_string());
+            }
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// A meeting's audio is through the speech model: the transcript is saved and the audio
+    /// deleted, unless some of it failed.
+    fn transcribed(&mut self, id: &str, complete: bool) {
+        let before = self.transcribing.remove(id).unwrap_or_default();
         let root = self.root();
         if let Some(m) = self.meeting_mut(id) {
-            let dir = m.dir(&root);
-            let old = std::mem::take(&mut m.transcript);
-            match session::retranscribe(&dir, id, &self.transcriber) {
-                Ok(n) => self.status = tr!("Transcribing {n} pieces of audio…", "מתמלל {n} קטעי שמע…"),
+            if !complete && before.len() > m.transcript.len() {
+                m.transcript = before;
+            }
+            match session::finish(m, &root, complete) {
+                Ok(true) => {
+                    self.status = t(
+                        "Transcript finished. The audio was deleted.",
+                        "התמליל מוכן. ההקלטה נמחקה.",
+                    )
+                    .into()
+                }
+                Ok(false) if complete => {
+                    self.status = t("Transcript up to date", "התמליל מעודכן").into()
+                }
+                Ok(false) => {}
                 Err(e) => {
-                    if let Some(m) = self.meeting_mut(id) {
-                        m.transcript = old;
-                    }
-                    self.error = Some(format!("{e:#}"));
+                    self.error = Some(tr!(
+                        "The audio wasn't deleted: {e:#}",
+                        "ההקלטה לא נמחקה: {e:#}"
+                    ))
                 }
             }
             self.dirty.insert(id.to_string());
         }
+        self.finish_transcripts();
+    }
+
+    /// Transcribes the next meeting whose audio is still waiting for it, because Hed was
+    /// closed early or the speech model was missing. One at a time: audio takes much memory.
+    fn finish_transcripts(&mut self) {
+        if !self.transcribing.is_empty() || !models::is_downloaded(&self.settings.whisper_model) {
+            return;
+        }
+        let root = self.root();
+        while let Some(id) = self
+            .meetings
+            .iter()
+            .find(|m| {
+                m.drop_audio
+                    && !m.transcribed
+                    && !self.retried.contains(&m.id)
+                    && !session::audio_files(&m.dir(&root)).is_empty()
+            })
+            .map(|m| m.id.clone())
+        {
+            self.retried.insert(id.clone());
+            self.retranscribe(&id);
+            if !self.transcribing.is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// Looks for meetings from before audio was deleted that have both audio and a transcript.
+    fn find_old_audio(&mut self) {
+        let root = self.root();
+        self.confirm_old_audio = false;
+        self.old_audio = self
+            .meetings
+            .iter()
+            .filter(|m| {
+                !m.drop_audio
+                    && !m.transcript.is_empty()
+                    && !session::audio_files(&m.dir(&root)).is_empty()
+            })
+            .map(|m| m.id.clone())
+            .collect();
+    }
+
+    fn delete_old_audio(&mut self) {
+        let root = self.root();
+        for id in std::mem::take(&mut self.old_audio) {
+            // Being transcribed again: its transcript isn't whole now.
+            if self.transcribing.contains_key(&id) {
+                continue;
+            }
+            if let Some(m) = self.meeting(&id)
+                && let Err(e) = session::delete_audio(&m.dir(&root))
+            {
+                self.error = Some(tr!("The audio wasn't deleted: {e}", "ההקלטה לא נמחקה: {e}"));
+            }
+        }
+        self.find_old_audio();
     }
 
     fn delete(&mut self, id: &str) {
@@ -861,6 +988,7 @@ impl HedApp {
 
     fn open_settings(&mut self) {
         self.view = View::Settings;
+        self.find_old_audio();
         self.inputs = audio::input_devices();
         self.outputs = audio::output_devices();
     }
