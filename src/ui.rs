@@ -14,26 +14,30 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-pub const BG: Color32 = rgb(0x0B1015);
-pub const PANEL: Color32 = rgb(0x10171E);
-pub const RAISED: Color32 = rgb(0x17212A);
-pub const CHIP: Color32 = rgb(0x1C2831);
-pub const LINE: Color32 = rgb(0x22303B);
-pub const EDGE: Color32 = rgb(0x2C3D49);
-pub const FIELD: Color32 = rgb(0x3A4C59);
-pub const OUTLINE: Color32 = rgb(0x4B606E);
-pub const TEXT: Color32 = rgb(0xE8F0F5);
-pub const BODY: Color32 = rgb(0xD3DEE5);
-pub const SOFT: Color32 = rgb(0xB9C8D2);
-pub const MUTED: Color32 = rgb(0x93A5B1);
-pub const GRIP: Color32 = rgb(0x7D909D);
+pub const BG: Color32 = rgb(0x0D1312);
+pub const PANEL: Color32 = rgb(0x131B19);
+pub const RAISED: Color32 = rgb(0x1B2624);
+pub const CHIP: Color32 = rgb(0x212C2A);
+pub const LINE: Color32 = rgb(0x283533);
+pub const EDGE: Color32 = rgb(0x33423F);
+pub const FIELD: Color32 = rgb(0x41524F);
+pub const OUTLINE: Color32 = rgb(0x536662);
+pub const TEXT: Color32 = rgb(0xEBF2F1);
+pub const BODY: Color32 = rgb(0xD7E1DF);
+pub const SOFT: Color32 = rgb(0xBFCCCA);
+pub const MUTED: Color32 = rgb(0x9AAAA7);
+pub const GRIP: Color32 = rgb(0x849692);
 /// Me, and anything that stays on this computer.
-pub const BLUE: Color32 = rgb(0x6CC7F5);
+pub const ACCENT: Color32 = rgb(0x2FE3A5);
 /// The other side, and anything that goes out.
-pub const ORANGE: Color32 = rgb(0xF2A65A);
-pub const RED: Color32 = rgb(0xFF6B5E);
-const WARN_BG: Color32 = rgb(0x2A2117);
-const WARN_TEXT: Color32 = rgb(0xFFD9AE);
+pub const OTHER: Color32 = rgb(0xA98BFF);
+/// Something went wrong or needs attention.
+pub const WARN: Color32 = rgb(0xFFC94D);
+pub const RED: Color32 = rgb(0xFF5F6B);
+/// Selected text.
+const SELECTION: Color32 = rgb(0x246851);
+const WARN_BG: Color32 = rgb(0x292512);
+const WARN_TEXT: Color32 = rgb(0xFFE7A6);
 
 pub fn install(ctx: &egui::Context) {
     crate::fonts::install(ctx);
@@ -63,9 +67,9 @@ pub fn install(ctx: &egui::Context) {
         v.menu_corner_radius = CornerRadius::same(12);
         v.extreme_bg_color = PANEL;
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-        v.selection.bg_fill = rgb(0x2B5A73);
+        v.selection.bg_fill = SELECTION;
         v.selection.stroke = Stroke::new(1.0, TEXT);
-        v.text_cursor.stroke = Stroke::new(2.0, BLUE);
+        v.text_cursor.stroke = Stroke::new(2.0, ACCENT);
     });
 }
 
@@ -222,7 +226,7 @@ pub enum Icon {
     Close,
 }
 
-/// Draws an icon in `color`; `Dot` is always red.
+/// Draws an icon in `color`.
 pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let scale = rect.width() / 24.0;
     let at = |x: f32, y: f32| rect.min + vec2(x, y) * scale;
@@ -237,7 +241,7 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     };
     match icon {
         Icon::Dot => {
-            painter.circle_filled(rect.center(), 5.0, RED);
+            painter.circle_filled(rect.center(), 5.0, color);
         }
         Icon::Close => {
             path(&[(6.5, 6.5), (17.5, 17.5)], false);
@@ -322,15 +326,15 @@ fn arc(painter: &Painter, center: Pos2, radius: f32, from: f32, to: f32, stroke:
     painter.add(Shape::line(points, stroke));
 }
 
-/// Sound waves reaching a listener: mine in blue, theirs in orange.
+/// Sound waves reaching a listener: mine near, theirs far.
 pub fn logo(painter: &Painter, rect: Rect) {
     let scale = rect.width() / 36.0;
     let at = |x: f32, y: f32| rect.min + vec2(x, y) * scale;
     painter.circle_filled(at(28.0, 18.0), 3.4 * scale, TEXT);
     for (x, radius, half, color) in [
-        (28.55, 11.0, 7.5f32, BLUE),
-        (27.35, 18.0, 11.5, BLUE.gamma_multiply(0.65)),
-        (26.5, 25.0, 15.0, ORANGE.gamma_multiply(0.8)),
+        (28.55, 11.0, 7.5f32, ACCENT),
+        (27.35, 18.0, 11.5, ACCENT.gamma_multiply(0.65)),
+        (26.5, 25.0, 15.0, OTHER.gamma_multiply(0.8)),
     ] {
         let reach = (half / radius).asin();
         let left = std::f32::consts::PI;
@@ -359,10 +363,10 @@ pub fn wave(painter: &Painter, rect: Rect, bars: &[(f32, Option<f32>)], reach: f
         };
         let lift = if them.is_some() { 1.0 } else { -reach / 2.0 };
         let top = 3.0 + me.clamp(0.0, 1.0) * (reach - 3.0);
-        bar(middle - lift - top, middle - lift, BLUE);
+        bar(middle - lift - top, middle - lift, ACCENT);
         if let Some(them) = them {
             let low = 3.0 + them.clamp(0.0, 1.0) * (reach - 3.0);
-            bar(middle + 1.0, middle + 1.0 + low, ORANGE);
+            bar(middle + 1.0, middle + 1.0 + low, OTHER);
         }
     }
 }
@@ -391,9 +395,9 @@ pub fn conversation(ui: &mut Ui) {
 pub fn speaker_mark(ui: &mut Ui, me: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
     if me {
-        ui.painter().circle_filled(rect.center(), 5.0, BLUE);
+        ui.painter().circle_filled(rect.center(), 5.0, ACCENT);
     } else {
-        ui.painter().rect_filled(rect, 3.0, ORANGE);
+        ui.painter().rect_filled(rect, 3.0, OTHER);
     }
 }
 
@@ -474,7 +478,7 @@ pub fn button_at(
     );
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let (fill, stroke, color) = match kind {
-        Kind::Primary => (TEXT, Color32::TRANSPARENT, BG),
+        Kind::Primary => (ACCENT, Color32::TRANSPARENT, BG),
         Kind::Outline => (Color32::TRANSPARENT, OUTLINE, TEXT),
         Kind::Chip => (CHIP, Color32::TRANSPARENT, TEXT),
         Kind::Ghost => (Color32::TRANSPARENT, Color32::TRANSPARENT, SOFT),
@@ -503,7 +507,9 @@ pub fn button_at(
         let side = if mark == Icon::Dot { 10.0 } else { 20.0 };
         let x = if rtl() { left + width - side } else { left };
         let place = Rect::from_min_size(pos2(x, rect.center().y - side / 2.0), Vec2::splat(side));
-        icon(painter, place, mark, dim(color));
+        // The record dot is red, except on the accent colour, where red is hard to see.
+        let red = mark == Icon::Dot && !matches!(kind, Kind::Primary);
+        icon(painter, place, mark, dim(if red { RED } else { color }));
     }
     painter.galley(
         pos2(text_x, rect.center().y - galley.size().y / 2.0),
@@ -567,7 +573,7 @@ fn hover(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
         ui.painter().rect_stroke(
             rect.expand(3.0),
             radius + 3.0,
-            Stroke::new(2.0, BLUE),
+            Stroke::new(2.0, ACCENT),
             StrokeKind::Middle,
         );
     }
@@ -601,7 +607,7 @@ pub fn nav_item(
             ui.painter(),
             Rect::from_min_size(pos2(x, rect.center().y - side / 2.0), Vec2::splat(side)),
             mark,
-            SOFT,
+            if mark == Icon::Dot { RED } else { SOFT },
         );
     }
     let color = if selected { TEXT } else { SOFT };
@@ -644,7 +650,7 @@ pub fn tabs<T: Copy + PartialEq>(ui: &mut Ui, current: T, tabs: &[(T, String)]) 
                 .galley(rect.center() - galley.size() / 2.0, galley, color);
             if on {
                 let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.5), rect.max);
-                ui.painter().rect_filled(line, 0.0, BLUE);
+                ui.painter().rect_filled(line, 0.0, ACCENT);
             }
             if pointer(response).clicked() {
                 picked = Some(*tab);
@@ -666,7 +672,7 @@ fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, label));
     let track = Rect::from_center_size(rect.center(), vec2(52.0, 30.0));
     ui.painter()
-        .rect_filled(track, 15.0, if *on { BLUE } else { FIELD });
+        .rect_filled(track, 15.0, if *on { ACCENT } else { FIELD });
     hover(ui, &response, track, 15.0);
     let how = ui.ctx().animate_bool(response.id, *on);
     let how = if rtl() { 1.0 - how } else { how };
@@ -702,9 +708,9 @@ pub fn switch_row(
 }
 
 fn radio(painter: &Painter, center: Pos2, on: bool) {
-    painter.circle_stroke(center, 8.5, Stroke::new(1.5, if on { BLUE } else { GRIP }));
+    painter.circle_stroke(center, 8.5, Stroke::new(1.5, if on { ACCENT } else { GRIP }));
     if on {
-        painter.circle_filled(center, 5.0, BLUE);
+        painter.circle_filled(center, 5.0, ACCENT);
     }
 }
 
@@ -737,7 +743,7 @@ pub fn radio_row(
 
 fn edge(focused: bool) -> Stroke {
     if focused {
-        Stroke::new(2.0, BLUE)
+        Stroke::new(2.0, ACCENT)
     } else {
         Stroke::new(1.0, FIELD)
     }
@@ -887,7 +893,7 @@ pub fn checkbox(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     }
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, label));
     let square = Rect::from_center_size(rect.center(), Vec2::splat(20.0));
-    let (fill, line) = if *on { (BLUE, BLUE) } else { (PANEL, GRIP) };
+    let (fill, line) = if *on { (ACCENT, ACCENT) } else { (PANEL, GRIP) };
     ui.painter().rect(
         square,
         5.0,
@@ -910,5 +916,5 @@ pub fn progress(ui: &mut Ui, share: f32) {
     if rtl() {
         done = done.translate(vec2(rect.width() - done.width(), 0.0));
     }
-    ui.painter().rect_filled(done, 3.0, BLUE);
+    ui.painter().rect_filled(done, 3.0, ACCENT);
 }

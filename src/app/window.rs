@@ -155,9 +155,9 @@ impl HedApp {
                     "מקשיב. שחרור מדביק את הטקסט.",
                 )
                 .to_string(),
-                ui::BLUE,
+                ui::ACCENT,
             ),
-            DictationState::Transcribing => (t("Transcribing", "מתמלל").to_string(), ui::BLUE),
+            DictationState::Transcribing => (t("Transcribing", "מתמלל").to_string(), ui::ACCENT),
             _ if self.dictation_note.is_some() => (
                 t("Dictation unavailable", "ההכתבה לא זמינה").to_string(),
                 ui::MUTED,
@@ -234,7 +234,7 @@ impl HedApp {
     /// The last error, or else what Hed just did.
     pub(super) fn message(&mut self, ui: &mut egui::Ui) {
         let (text, color) = match &self.error {
-            Some(e) => (e.clone(), ui::ORANGE),
+            Some(e) => (e.clone(), ui::WARN),
             None => (self.status.clone(), ui::MUTED),
         };
         let mut dismiss = false;
@@ -302,7 +302,7 @@ impl HedApp {
             );
             shortcut_keys(ui);
             if let Some(note) = &self.dictation_note {
-                ui::para(ui, note, 14.0, ui::ORANGE);
+                ui::para(ui, note, 14.0, ui::WARN);
             }
             if !self.dictation_history.is_empty() {
                 ui.add_space(16.0);
@@ -364,6 +364,8 @@ impl HedApp {
                     self.recording_row(ui, &mut action);
                 }
                 ui.add_space(6.0);
+                let has_audio = !session::audio_files(&self.meetings[idx].dir(&root)).is_empty();
+                let transcribing = self.transcribing.contains_key(&id);
                 ui::wrapped(ui, 44.0, |ui| {
                     let written = self.meetings[idx].enhanced.is_some();
                     // An empty summary tab has this button itself.
@@ -391,13 +393,16 @@ impl HedApp {
                     if recording {
                         return;
                     }
-                    let again = ui::button(ui, t("Transcribe again", "תמלול מחדש"), Kind::Outline);
-                    let about = t(
-                        "Run the saved audio through the speech model again",
-                        "הרצת ההקלטה השמורה שוב דרך מודל התמלול",
-                    );
-                    if ui::tip(again, about).clicked() {
-                        action = Some("retranscribe");
+                    // The audio is deleted once it's transcribed.
+                    if has_audio && !transcribing {
+                        let again = ui::button(ui, t("Transcribe again", "תמלול מחדש"), Kind::Outline);
+                        let about = t(
+                            "Run the saved audio through the speech model again",
+                            "הרצת ההקלטה השמורה שוב דרך מודל התמלול",
+                        );
+                        if ui::tip(again, about).clicked() {
+                            action = Some("retranscribe");
+                        }
                     }
                     if self.confirm_delete.as_deref() == Some(id.as_str()) {
                         if ui::button(ui, t("Really delete?", "למחוק באמת?"), Kind::Danger)
@@ -424,6 +429,15 @@ impl HedApp {
                     );
                 }
                 changed |= self.filing_row(ui, idx);
+                if has_audio && !recording && !transcribing && self.meetings[idx].drop_audio {
+                    ui::help(
+                        ui,
+                        t(
+                            "The transcript is empty or not complete, so the audio is still saved. It's deleted once Transcribe again works.",
+                            "התמליל ריק או לא שלם, ולכן ההקלטה עדיין שמורה. היא תימחק אחרי תמלול מחדש שמצליח.",
+                        ),
+                    );
+                }
                 self.pending_line(ui);
                 ui.add_space(4.0);
                 let mut tabs = meeting_tabs(recording);
@@ -496,7 +510,7 @@ impl HedApp {
                             "הצד השני לא מוקלט. אפשר לשנות בהגדרות, הקלטה.",
                         ),
                         font(14.0, Weight::Regular),
-                        ui::ORANGE,
+                        ui::WARN,
                     );
                 }
             });
@@ -620,7 +634,7 @@ impl HedApp {
                         ui,
                         t("will try again soon", "ננסה שוב בקרוב"),
                         font(14.0, Weight::Regular),
-                        ui::ORANGE,
+                        ui::WARN,
                     );
                 }
             }
@@ -645,7 +659,7 @@ impl HedApp {
         };
         scroll(ui, false, |ui| {
             if let Some(e) = &error {
-                ui::para(ui, e, 14.0, ui::ORANGE);
+                ui::para(ui, e, 14.0, ui::WARN);
                 again = small_button(ui, t("Try again", "ניסיון נוסף")).clicked();
                 ui.add_space(8.0);
             }
@@ -740,7 +754,7 @@ impl HedApp {
         }
         let error = self.summary_errors.get(&id).cloned();
         if let Some(e) = &error {
-            ui::para(ui, e, 15.0, ui::ORANGE);
+            ui::para(ui, e, 15.0, ui::WARN);
             ui.add_space(4.0);
         } else {
             ui::text(
@@ -835,7 +849,7 @@ impl HedApp {
                     "ההורדה נעצרה: {e}. היא תמשיך מאותו מקום."
                 ),
                 15.0,
-                ui::ORANGE,
+                ui::WARN,
             );
         }
         ui::para(
@@ -1068,8 +1082,8 @@ pub(super) fn notes_tab(ui: &mut egui::Ui, m: &mut Meeting, focus: bool) -> bool
 
 pub(super) fn speaker_name(speaker: Speaker) -> (&'static str, egui::Color32) {
     match speaker {
-        Speaker::Me => (t("Me", "אני"), ui::BLUE),
-        Speaker::Them => (t("Them", "הצד השני"), ui::ORANGE),
+        Speaker::Me => (t("Me", "אני"), ui::ACCENT),
+        Speaker::Them => (t("Them", "הצד השני"), ui::OTHER),
     }
 }
 

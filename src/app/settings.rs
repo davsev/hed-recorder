@@ -178,13 +178,13 @@ impl HedApp {
             let on = before == value;
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label));
             if on {
-                ui.painter().rect_filled(rect, 9.0, ui::TEXT);
+                ui.painter().rect_filled(rect, 9.0, ui::ACCENT);
             }
             if r.has_focus() {
                 ui.painter().rect_stroke(
                     rect,
                     9.0,
-                    Stroke::new(2.0, ui::BLUE),
+                    Stroke::new(2.0, ui::ACCENT),
                     StrokeKind::Outside,
                 );
             }
@@ -287,7 +287,7 @@ impl HedApp {
             let mut inside = vec![
                 (
                     t("Recording", "הקלטה"),
-                    t("Audio files in a folder", "קבצי אודיו בתיקייה").to_string(),
+                    t("Deleted once transcribed", "נמחקת אחרי התמלול").to_string(),
                 ),
                 (
                     t("Transcription", "תמלול"),
@@ -325,7 +325,7 @@ impl HedApp {
                     width,
                     t("Your computer", "המחשב שלך"),
                     &inside,
-                    ui::BLUE,
+                    ui::ACCENT,
                     false,
                 );
                 if out > 0.0 {
@@ -335,7 +335,7 @@ impl HedApp {
                         width,
                         t("Outside your computer", "מחוץ למחשב שלך"),
                         &outside,
-                        ui::ORANGE,
+                        ui::OTHER,
                         true,
                     );
                 }
@@ -536,7 +536,7 @@ impl HedApp {
         }
         ui::help(ui, calls_help());
         if let Some(note) = &self.calls_note {
-            ui::para(ui, note, 14.0, ui::ORANGE);
+            ui::para(ui, note, 14.0, ui::WARN);
         }
         changed
     }
@@ -664,7 +664,7 @@ impl HedApp {
                     "ה-Mac לא מאפשר ל-Hed לקרוא את היומן. מאשרים ל-Hed גישה מלאה תחת Privacy & Security > Calendars.",
                 ),
                 14.0,
-                ui::ORANGE,
+                ui::WARN,
             );
             if small_button(ui, t("Open System Settings", "פתיחת הגדרות המערכת")).clicked()
             {
@@ -699,9 +699,9 @@ impl HedApp {
             for (i, (name, size, english, hebrew)) in models::MODELS.iter().enumerate() {
                 let on = self.settings.whisper_model == *name;
                 let status = if busy.as_deref() == Some(*name) {
-                    Some((t("Downloading", "בהורדה"), ui::ORANGE))
+                    Some((t("Downloading", "בהורדה"), ui::OTHER))
                 } else {
-                    models::is_downloaded(name).then(|| (t("Downloaded", "מותקן"), ui::BLUE))
+                    models::is_downloaded(name).then(|| (t("Downloaded", "מותקן"), ui::ACCENT))
                 };
                 let clicked = ui::radio_row(ui, on, i + 1 == models::MODELS.len(), name, |ui| {
                     cell(ui, 136.0, |ui| {
@@ -797,7 +797,7 @@ impl HedApp {
                     "מודלים לאנגלית בלבד לא יכולים לתמלל שפות אחרות.",
                 ),
                 14.0,
-                ui::ORANGE,
+                ui::WARN,
             );
         }
         changed
@@ -929,11 +929,11 @@ impl HedApp {
                 let on = current.id == model.id;
                 let busy = self.ai_download.as_ref().is_some_and(|d| d.id == model.id);
                 let status = if busy {
-                    Some((t("Downloading", "בהורדה"), ui::ORANGE))
+                    Some((t("Downloading", "בהורדה"), ui::OTHER))
                 } else {
                     model
                         .is_downloaded()
-                        .then(|| (t("Downloaded", "מותקן"), ui::BLUE))
+                        .then(|| (t("Downloaded", "מותקן"), ui::ACCENT))
                 };
                 let about = if i == 0 {
                     t("Better summaries, for 16 GB of memory", "סיכומים טובים יותר, ל-16 GB זיכרון")
@@ -989,7 +989,7 @@ impl HedApp {
                         ui,
                         t("Testing the AI server", "בודק את שרת ה-AI"),
                         font(16.0, Weight::Regular),
-                        ui::BLUE,
+                        ui::ACCENT,
                     );
                 }
                 LlmTest::Works => {
@@ -997,14 +997,14 @@ impl HedApp {
                         ui,
                         t("The AI server works", "שרת ה-AI עובד"),
                         font(16.0, Weight::Regular),
-                        ui::BLUE,
+                        ui::ACCENT,
                     );
                 }
                 _ => {}
             }
         });
         if let LlmTest::Failed(e) = &self.llm_test {
-            ui::para(ui, e, 14.0, ui::ORANGE);
+            ui::para(ui, e, 14.0, ui::WARN);
         }
     }
 
@@ -1043,7 +1043,7 @@ impl HedApp {
         );
         ui::help(ui, dictation_help());
         if let Some(note) = &self.dictation_note {
-            ui::para(ui, note, 14.0, ui::ORANGE);
+            ui::para(ui, note, 14.0, ui::WARN);
         }
         changed
     }
@@ -1054,7 +1054,7 @@ impl HedApp {
             ui::row(ui, 52.0, |ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-                ui::icon(ui.painter(), rect, Icon::Folder, ui::BLUE);
+                ui::icon(ui.painter(), rect, Icon::Folder, ui::ACCENT);
                 ui.with_layout(ui::reading_end(), |ui| {
                     if ui::button(ui, t("Open folder", "פתיחת התיקייה"), Kind::Outline).clicked() {
                         let _ = std::fs::create_dir_all(&dir);
@@ -1063,7 +1063,7 @@ impl HedApp {
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), 46.0), ui::stacked(), |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui::name(ui, &short_path(&dir), mono(15.0), ui::TEXT);
-                        ui::help(ui, t("Each meeting is a folder with its notes, transcript and audio.", "כל פגישה היא תיקייה עם ההערות, התמליל וההקלטה."));
+                        ui::help(ui, t("Each meeting is a folder with its notes and transcript. The audio is deleted once it's transcribed.", "כל פגישה היא תיקייה עם ההערות והתמליל. ההקלטה נמחקת אחרי התמלול."));
                     });
                 });
             });
@@ -1109,6 +1109,45 @@ impl HedApp {
                 "לכל פגישה חוזרת יש תיקייה משלה. אם iCloud, OneDrive או Dropbox מסנכרנים את התיקייה שבחרת, גם אצלם יהיה עותק.",
             ),
         );
+        self.old_audio_row(ui);
+    }
+
+    /// Meetings from before audio was deleted: theirs goes only when the person says so.
+    fn old_audio_row(&mut self, ui: &mut egui::Ui) {
+        let n = self.old_audio.len();
+        if n == 0 {
+            return;
+        }
+        ui.add_space(8.0);
+        ui::para(
+            ui,
+            &tr!(
+                "Meetings from earlier versions that still have their audio: {n}",
+                "פגישות מגרסאות קודמות שההקלטה שלהן עדיין שמורה: {n}"
+            ),
+            15.0,
+            ui::SOFT,
+        );
+        ui::wrapped(ui, 44.0, |ui| {
+            if !self.confirm_old_audio {
+                let label = t("Delete their audio", "מחיקת ההקלטות שלהן");
+                let about = t(
+                    "The notes and transcripts stay",
+                    "ההערות והתמלילים נשארים",
+                );
+                if ui::tip(ui::button(ui, label, Kind::Outline), about).clicked() {
+                    self.confirm_old_audio = true;
+                }
+                return;
+            }
+            let label = t("Really delete the audio?", "למחוק באמת את ההקלטות?");
+            if ui::button(ui, label, Kind::Danger).clicked() {
+                self.delete_old_audio();
+            }
+            if ui::button(ui, t("Keep", "להשאיר"), Kind::Ghost).clicked() {
+                self.confirm_old_audio = false;
+            }
+        });
     }
 
     fn drive_settings(&mut self, ui: &mut egui::Ui) -> bool {
@@ -1119,7 +1158,7 @@ impl HedApp {
                 ui,
                 &tr!("Connected as {email}", "מחובר בתור {email}"),
                 16.0,
-                ui::BLUE,
+                ui::ACCENT,
             );
             changed |= ui::switch_row(
                 ui,
@@ -1139,7 +1178,7 @@ impl HedApp {
                     ui,
                     &tr!("Last upload failed: {e}", "ההעלאה האחרונה נכשלה: {e}"),
                     14.0,
-                    ui::ORANGE,
+                    ui::WARN,
                 );
                 if small_button(ui, t("Try again", "ניסיון נוסף")).clicked() {
                     self.drive_error = None;
@@ -1205,8 +1244,8 @@ impl HedApp {
         ui::help(
             ui,
             t(
-                "Notes and transcripts go straight from this computer to a Hed folder in your own Drive, as Google Docs. The audio stays here. Hed can only see the files it made. If you edit a document in Drive, a later change in Hed replaces your edit.",
-                "ההערות והתמלילים עוברים ישירות מהמחשב הזה לתיקיית Hed ב-Drive שלך, כמסמכי Google Docs. ההקלטה נשארת כאן. Hed רואה רק קבצים שהוא יצר. אם עורכים מסמך ב-Drive, שינוי מאוחר יותר ב-Hed יחליף את העריכה.",
+                "Notes and transcripts go straight from this computer to a Hed folder in your own Drive, as Google Docs. The audio is never uploaded. Hed can only see the files it made. If you edit a document in Drive, a later change in Hed replaces your edit.",
+                "ההערות והתמלילים עוברים ישירות מהמחשב הזה לתיקיית Hed ב-Drive שלך, כמסמכי Google Docs. ההקלטה אף פעם לא נשלחת. Hed רואה רק קבצים שהוא יצר. אם עורכים מסמך ב-Drive, שינוי מאוחר יותר ב-Hed יחליף את העריכה.",
             ),
         );
         changed
@@ -1287,7 +1326,7 @@ fn cell_end(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
 fn provider_card(ui: &mut egui::Ui, name: &str, local: bool, on: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 68.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
-    let color = if local { ui::BLUE } else { ui::ORANGE };
+    let color = if local { ui::ACCENT } else { ui::OTHER };
     let (fill, edge) = if on {
         (ui::RAISED, color)
     } else {

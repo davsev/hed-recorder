@@ -12,6 +12,12 @@ pub enum AppEvent {
         meeting_id: String,
         segment: Segment,
     },
+    /// All of a meeting's audio went through the speech model. `complete` is false when some
+    /// of it couldn't be transcribed.
+    Transcribed {
+        meeting_id: String,
+        complete: bool,
+    },
     /// Something the person should know, shown in the status bar.
     Status(String),
     Error(String),
