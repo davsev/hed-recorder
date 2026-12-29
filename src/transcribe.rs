@@ -116,7 +116,7 @@ impl Transcriber {
 
     /// Pieces of meeting audio still waiting to be transcribed.
     pub fn pending(&self) -> usize {
-        self.pending.load(Ordering::Relaxed)
+        self.pending.load(Ordering::Acquire)
     }
 }
 
@@ -156,7 +156,8 @@ impl Worker {
                             self.bus.send(AppEvent::Transcribed { meeting_id, complete });
                         }
                     }
-                    self.pending.fetch_sub(1, Ordering::Relaxed);
+                    // Whoever sees the lower count also finds the text already sent.
+                    self.pending.fetch_sub(1, Ordering::Release);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
