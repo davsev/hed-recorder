@@ -145,7 +145,7 @@ Chromium. `hed detect` prints what it sees.
 
 | System | Needs | Knows the meeting's name |
 | --- | --- | --- |
-| macOS | 14.2 or newer | Google Meet, Teams and Slack, once Hed is allowed in Privacy & Security > Accessibility |
+| macOS | 14.2 or newer | Google Meet, Teams and Slack, once Hed is allowed in Privacy & Security > Accessibility (Hed asks on its first page); others from the Calendar app |
 | Windows | Nothing | Google Meet, Teams and Slack |
 | Linux | `pactl` (PulseAudio or PipeWire) | No; calls in a browser show the browser's name |
 

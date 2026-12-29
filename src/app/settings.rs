@@ -534,11 +534,44 @@ impl HedApp {
             };
             changed |= ui::switch_row(ui, &mut self.settings.keep_running, title, about, |_| {});
         }
+        self.titles_request(ui);
         ui::help(ui, calls_help());
         if let Some(note) = &self.calls_note {
             ui::para(ui, note, 14.0, ui::WARN);
         }
         changed
+    }
+
+    /// Asks for the permission without which recordings can't be named after their call.
+    pub(super) fn titles_request(&mut self, ui: &mut egui::Ui) {
+        if self.titles_allowed {
+            return;
+        }
+        ui.add_space(8.0);
+        ui::card(ui, ui::PANEL, 14, Margin::same(18), |ui| {
+            ui::text(
+                ui,
+                t(
+                    "Name each recording after its call",
+                    "לתת לכל הקלטה את כותרת השיחה",
+                ),
+                font(16.0, Weight::Semi),
+                ui::TEXT,
+            );
+            ui::para(
+                ui,
+                t(
+                    "Hed reads the title from the call's window, only on this Mac. macOS needs you to allow it: press Allow, open System Settings and turn on Hed under Accessibility.",
+                    "Hed קורא את הכותרת מהחלון של השיחה, רק על המק הזה. צריך לאשר את זה במק: לוחצים על אישור, פותחים את הגדרות המערכת ומדליקים את Hed תחת Accessibility.",
+                ),
+                14.0,
+                ui::SOFT,
+            );
+            ui.add_space(4.0);
+            if ui::button(ui, t("Allow", "אישור"), Kind::Outline).clicked() {
+                crate::calls::ask_for_titles();
+            }
+        });
     }
 
     /// The calls to record without asking, by title or participant.
@@ -1390,8 +1423,8 @@ fn system_audio_help() -> &'static str {
 fn calls_help() -> &'static str {
     if cfg!(target_os = "macos") {
         t(
-            "Hed only looks at which app is using the microphone, on this Mac. To also see the meeting's name in a browser, allow Hed in Privacy & Security > Accessibility.",
-            "Hed בודק רק איזו אפליקציה משתמשת במיקרופון, על המק הזה. כדי לראות גם את שם הפגישה בדפדפן, מאשרים את Hed תחת Privacy & Security > Accessibility.",
+            "Hed only looks at which app is using the microphone, and the title of its window, on this Mac.",
+            "Hed בודק רק איזו אפליקציה משתמשת במיקרופון ומה כותרת החלון שלה, על המק הזה.",
         )
     } else if cfg!(target_os = "linux") {
         t(
