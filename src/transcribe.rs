@@ -100,7 +100,7 @@ impl Transcriber {
 
     /// Pieces of meeting audio still waiting to be transcribed.
     pub fn pending(&self) -> usize {
-        self.pending.load(Ordering::Relaxed)
+        self.pending.load(Ordering::Acquire)
     }
 }
 
@@ -131,7 +131,8 @@ impl Worker {
             match meetings.recv_timeout(Duration::from_millis(40)) {
                 Ok(job) => {
                     self.meeting(job);
-                    self.pending.fetch_sub(1, Ordering::Relaxed);
+                    // Whoever sees the lower count also finds the text already sent.
+                    self.pending.fetch_sub(1, Ordering::Release);
                     if self.pending.load(Ordering::Relaxed) == 0 {
                         self.bus
                             .send(AppEvent::Status(crate::lang::t("Transcript up to date", "התמליל מעודכן").into()));
