@@ -4,6 +4,7 @@ use egui::{Margin, Sense, vec2};
 
 use super::window::{page, shortcut_keys};
 use super::*;
+use crate::bidi;
 use crate::lang::Lang;
 use crate::settings::SystemAudio;
 use crate::ui::{self, Icon, Kind, Weight, font};
@@ -14,16 +15,18 @@ pub enum Section {
     General,
     Recording,
     Transcription,
+    Dictionary,
     Summary,
     Dictation,
     Files,
 }
 
 impl Section {
-    const ALL: [Section; 6] = [
+    const ALL: [Section; 7] = [
         Section::General,
         Section::Recording,
         Section::Transcription,
+        Section::Dictionary,
         Section::Summary,
         Section::Dictation,
         Section::Files,
@@ -34,6 +37,7 @@ impl Section {
             Section::General => t("General", "כללי"),
             Section::Recording => t("Recording", "הקלטה"),
             Section::Transcription => t("Transcription", "תמלול"),
+            Section::Dictionary => t("Dictionary", "מילון"),
             Section::Summary => t("Summary", "סיכום"),
             Section::Dictation => t("Dictation", "הכתבה"),
             Section::Files => t("Files", "קבצים"),
@@ -150,6 +154,54 @@ fn group(ui: &mut egui::Ui, title: &str) {
     ui::text(ui, title, font(18.0, Weight::Semi), ui::TEXT);
 }
 
+/// A list whose lines can be taken out, the newest first. `text` gives a line and what to say
+/// about it. True when one was taken out.
+fn removable<T>(
+    ui: &mut egui::Ui,
+    items: &mut Vec<T>,
+    text: impl Fn(&T) -> (String, String),
+) -> bool {
+    let mut remove = None;
+    for (i, item) in items.iter().enumerate().rev() {
+        let (item, about) = text(item);
+        if i + 1 < items.len() {
+            ui.add_space(-16.0);
+        }
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            continue;
+        }
+        let (mut cross, mut name) = (rect, rect);
+        cross.set_width(44.0);
+        name.set_width(rect.width() - 44.0);
+        if lang::rtl() {
+            name = name.translate(vec2(44.0, 0.0));
+        } else {
+            cross = cross.translate(vec2(rect.width() - 44.0, 0.0));
+        }
+        // The cross itself, not the space around it, ends with the fields.
+        cross = cross.translate(vec2(if lang::rtl() { -16.0 } else { 16.0 }, 0.0));
+        let label = tr!("Remove {item}", "הסרת {item}");
+        let id = ui.scope_id().with(("remove", i));
+        let none = egui::Color32::TRANSPARENT;
+        if ui::icon_button_at(ui, cross, id, Icon::Close, &label, none, ui::SOFT).clicked() {
+            remove = Some(i);
+        }
+        let place = egui::UiBuilder::new().max_rect(name).layout(ui::reading());
+        let mut line = ui.new_child(place);
+        let face = font(16.0, Weight::Regular);
+        ui::name(&mut line, &item, face.clone(), ui::TEXT);
+        if !about.is_empty() {
+            let about = bidi::fit(line.ctx(), &about, &face, line.available_width());
+            ui::text(&mut line, &about, face, ui::MUTED);
+        }
+    }
+    if let Some(i) = remove {
+        items.remove(i);
+    }
+    remove.is_some()
+}
+
 impl HedApp {
     pub(super) fn settings_side(&mut self, ui: &mut egui::Ui) {
         self.brand(ui);
@@ -165,6 +217,7 @@ impl HedApp {
             if ui::nav_item(ui, section.title(), on, None, 44.0).clicked() && !on {
                 self.section = section;
                 self.heard = None;
+                self.confirm_dictionary = false;
                 self.refresh_devices();
             }
         }
@@ -227,6 +280,7 @@ impl HedApp {
                         Section::General => self.general_settings(ui),
                         Section::Recording => self.recording_settings(ui),
                         Section::Transcription => self.transcription_settings(ui),
+                        Section::Dictionary => self.dictionary_settings(ui),
                         Section::Summary => self.summary_settings(ui),
                         Section::Dictation => self.dictation_settings(ui),
                         Section::Files => self.file_settings(ui),
@@ -368,37 +422,7 @@ impl HedApp {
         let mut changed = false;
         group(ui, t("Always record, without asking", "להקליט תמיד, בלי לשאול"));
         let rules = &mut self.settings.record_always;
-        let mut remove = None;
-        for (i, rule) in rules.iter().enumerate() {
-            if i > 0 {
-                ui.add_space(-16.0);
-            }
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-            let (mut cross, mut name) = (rect, rect);
-            cross.set_width(44.0);
-            name.set_width(rect.width() - 44.0);
-            if lang::rtl() {
-                name = name.translate(vec2(44.0, 0.0));
-            } else {
-                cross = cross.translate(vec2(rect.width() - 44.0, 0.0));
-            }
-            // The cross itself, not the space around it, ends with the fields.
-            cross = cross.translate(vec2(if lang::rtl() { -16.0 } else { 16.0 }, 0.0));
-            let label = tr!("Remove {rule}", "הסרת {rule}");
-            let id = ui.scope_id().with(("remove", i));
-            let none = egui::Color32::TRANSPARENT;
-            if ui::icon_button_at(ui, cross, id, Icon::Close, &label, none, ui::SOFT).clicked() {
-                remove = Some(i);
-            }
-            let place = egui::UiBuilder::new().max_rect(name).layout(ui::reading());
-            let mut line = ui.new_child(place);
-            ui::name(&mut line, rule, font(16.0, Weight::Regular), ui::TEXT);
-        }
-        if let Some(i) = remove {
-            rules.remove(i);
-            changed = true;
-        }
+        changed |= removable(ui, rules, |rule| (rule.clone(), String::new()));
         ui::row(ui, 48.0, |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let hint = if cfg!(target_os = "macos") {
@@ -727,6 +751,104 @@ impl HedApp {
                 }
             }
         }
+    }
+
+    fn dictionary_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui::para(
+            ui,
+            t(
+                "Names and terms that Hed should spell right in transcripts, summaries and dictation.",
+                "שמות ומונחים ש-Hed צריך לכתוב נכון בתמלילים, בסיכומים ובהכתבה.",
+            ),
+            16.0,
+            ui::SOFT,
+        );
+        let (name, local) = provider(&self.settings);
+        if !local {
+            ui::para(
+                ui,
+                &tr!(
+                    "These words are sent to {name} together with the transcript.",
+                    "המילים האלה נשלחות אל {name} יחד עם התמליל."
+                ),
+                14.0,
+                ui::OTHER,
+            );
+        }
+        if self.settings.hebrew_model && models::is_downloaded(models::HEBREW) {
+            ui::help(
+                ui,
+                t(
+                    "The accurate Hebrew model can't be told terms in advance. For Hebrew calls, also add how a word comes out wrong.",
+                    "למודל העברית המדויק אי אפשר ללמד מונחים מראש. בשיחות בעברית כדאי להוסיף גם איך המילה נכתבת לא נכון.",
+                ),
+            );
+        }
+        ui::row(ui, 48.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let add = t("Add", "הוספה");
+            let button = ui::button_width(ui.ctx(), None, add, Kind::Primary);
+            let width = (ui.available_width() - button - 16.0) / 2.0;
+            let hint = t("Name or term", "שם או מונח");
+            let term = ui::field(ui, &mut self.new_term, hint, width, false, false);
+            let hint = t("Heard as (optional)", "מה נכתב במקומו (לא חובה)");
+            let heard = ui::field(ui, &mut self.new_heard, hint, width, false, false);
+            let enter = (term.lost_focus() || heard.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let entry = Entry::new(&self.new_term, &self.new_heard);
+            let some = entry.is_some();
+            let add = ui::button_with(ui, None, add, Kind::Primary, some, 48.0).clicked();
+            if let Some(entry) = entry.filter(|_| add || enter) {
+                changed |= dictionary::add(&mut self.settings.dictionary, entry);
+                self.new_term.clear();
+                self.new_heard.clear();
+                term.request_focus();
+            }
+        });
+        let title = t("Add a whole list", "הוספת רשימה שלמה");
+        let about = t(
+            "A CSV file, chosen or dropped here. On each line a term, or: misspelling,correction",
+            "קובץ CSV, בבחירה או בגרירה לכאן. בכל שורה מונח, או: טעות,תיקון",
+        );
+        let choose = t("Choose a file", "בחירת קובץ");
+        let width = ui::button_width(ui.ctx(), None, choose, Kind::Outline);
+        ui::setting(ui, title, (about, ui::MUTED), width, |ui| {
+            if ui::button(ui, choose, Kind::Outline).clicked() {
+                self.choose_dictionary_file();
+            }
+        });
+        let dropped = ui.input(|i| i.raw.dropped_files.clone());
+        for file in dropped {
+            self.import_dictionary(file.path());
+        }
+        let n = self.settings.dictionary.len();
+        if n == 0 {
+            return changed;
+        }
+        group(ui, &tr!("In the dictionary: {n}", "במילון: {n}"));
+        changed |= removable(ui, &mut self.settings.dictionary, |e| {
+            let heard = e.heard.as_ref();
+            let about = heard.map(|heard| tr!("instead of {heard}", "במקום {heard}"));
+            (e.term.clone(), about.unwrap_or_default())
+        });
+        ui::wrapped(ui, 44.0, |ui| {
+            if !self.confirm_dictionary {
+                let label = t("Empty the dictionary", "ריקון המילון");
+                self.confirm_dictionary = ui::button(ui, label, Kind::Ghost).clicked();
+                return;
+            }
+            let label = t("Really remove every word?", "להסיר באמת את כל המילים?");
+            if ui::button(ui, label, Kind::Danger).clicked() {
+                self.settings.dictionary.clear();
+                self.confirm_dictionary = false;
+                changed = true;
+            }
+            if ui::button(ui, t("Keep", "להשאיר"), Kind::Ghost).clicked() {
+                self.confirm_dictionary = false;
+            }
+        });
+        changed
     }
 
     fn summary_settings(&mut self, ui: &mut egui::Ui) -> bool {

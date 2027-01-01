@@ -361,6 +361,7 @@ mod tests {
             path: root.join("none.bin"),
             language: "en".into(),
             hebrew_path: None,
+            dictionary: Vec::new(),
         };
         let transcriber = Transcriber::start(choice, Bus::new(tx, egui::Context::default()));
         assert!(retranscribe(&m.dir(&root), &m.id, &transcriber).unwrap() >= 2);

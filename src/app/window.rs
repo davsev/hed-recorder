@@ -453,7 +453,7 @@ impl HedApp {
                 match self.tab {
                     Tab::Summary => changed |= self.summary_tab(ui, idx, true),
                     Tab::Notes => changed |= notes_tab(ui, &mut self.meetings[idx], false),
-                    Tab::Transcript => transcript_tab(ui, &self.meetings[idx]),
+                    Tab::Transcript => changed |= self.transcript_page(ui, idx),
                     Tab::Ask => {
                         if self.ask_tab(ui, idx) {
                             action = Some("ask");
@@ -884,6 +884,77 @@ impl HedApp {
         if ui::button_with(ui, None, label, Kind::Primary, idle, 44.0).clicked() {
             self.set_up_ai(write);
         }
+    }
+
+    /// The transcript, with what it takes to put it right. Returns true when it changed.
+    fn transcript_page(&mut self, ui: &mut egui::Ui, idx: usize) -> bool {
+        let id = self.meetings[idx].id.clone();
+        if self.meetings[idx].transcript.is_empty() || self.transcribing.contains_key(&id) {
+            transcript_tab(ui, &self.meetings[idx]);
+            return false;
+        }
+        let mut fix = false;
+        ui::row(ui, 48.0, |ui| {
+            let label = t("Fix everywhere", "תיקון בכל מקום");
+            let button = ui::button_width(ui.ctx(), None, label, Kind::Outline);
+            let width = (ui.available_width() - button - 16.0) / 2.0;
+            let hint = t("Written wrong", "מה נכתב לא נכון");
+            ui::field(ui, &mut self.wrong, hint, width, false, false);
+            let hint = t("What was said", "מה נאמר באמת");
+            let r = ui::field(ui, &mut self.right, hint, width, false, false);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let ready = Entry::new(&self.right, &self.wrong).is_some_and(|e| e.heard.is_some());
+            let press = ui::button_with(ui, None, label, Kind::Outline, ready, 48.0).clicked();
+            fix = ready && (press || enter);
+        });
+        ui::row(ui, 32.0, |ui| {
+            let label = t(
+                "Also fix it in future meetings",
+                "לתקן כך גם בפגישות הבאות",
+            );
+            ui::checkbox(ui, &mut self.remember_fix, label);
+            ui::text(ui, label, font(15.0, Weight::Regular), ui::SOFT);
+        });
+        ui.add_space(8.0);
+        if fix {
+            self.fix_word(&id);
+        }
+        let m = &mut self.meetings[idx];
+        let (mut changed, mut open) = (false, self.edit_line);
+        let lines: Vec<usize> = store::clean_transcript(&m.transcript)
+            .into_iter()
+            .filter_map(|s| m.transcript.iter().position(|o| std::ptr::eq(o, s)))
+            .collect();
+        scroll(ui, false, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for i in lines {
+                let s = &mut m.transcript[i];
+                let editing = self.edit_line == Some(i);
+                let (who, color) = speaker_name(s.speaker);
+                ui::row(ui, 32.0, |ui| {
+                    ui::speaker_mark(ui, s.speaker == Speaker::Me);
+                    ui::text(ui, who, font(14.0, Weight::Semi), color);
+                    ui::text(ui, &store::fmt_ms(s.start_ms), mono(13.0), ui::MUTED);
+                    ui.with_layout(ui::reading_end(), |ui| {
+                        let label = if editing { t("Done", "סיום") } else { t("Edit", "עריכה") };
+                        // Quiet, as there is one on every line.
+                        let kind = if editing { Kind::Chip } else { Kind::Ghost };
+                        if ui::button_with(ui, None, label, kind, true, 32.0).clicked() {
+                            open = (!editing).then_some(i);
+                        }
+                    });
+                });
+                if editing {
+                    let r = ui.push_id(i, |ui| text_area(ui, &mut s.text, "", 16.0, 1)).inner;
+                    changed |= r.changed();
+                } else {
+                    bidi::label(ui, &s.text, font(16.0, Weight::Regular), ui::TEXT);
+                }
+                ui.add_space(16.0);
+            }
+        });
+        self.edit_line = open;
+        changed
     }
 
     /// Returns true when the person asked a question.

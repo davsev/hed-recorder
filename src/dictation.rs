@@ -167,7 +167,7 @@ fn finish(
         return;
     }
     if settings.dictation_ai_cleanup {
-        match llm::clean_dictation(&LlmConfig::from(settings), &text) {
+        match llm::clean_dictation(&LlmConfig::from(settings), &text, &settings.dictionary) {
             Ok(clean) if !clean.is_empty() => text = clean,
             Ok(_) => {}
             Err(e) => bus.send(AppEvent::Status(format!(

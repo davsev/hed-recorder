@@ -26,7 +26,7 @@ work but want to keep the data themselves. Hed has no server and no account:
 - Speech becomes text on your computer. The audio is never sent anywhere.
 - AI notes, questions and dictation tidy-up use the AI built into Hed, on your computer. If you
   pick a hosted provider such as Groq or OpenAI in Settings, the text they work on (your
-  transcript and notes) is sent to that provider. Automatic summaries use Hed's built-in AI
+  transcript and notes, with the words in your dictionary) is sent to that provider. Automatic summaries use Hed's built-in AI
   by default. For any other server (even localhost), turn on **Also with** that
   server in Settings > Summary explicitly. Upgrading or changing the server never
   grants that permission; manual summaries remain available.
@@ -59,6 +59,12 @@ work but want to keep the data themselves. Hed has no server and no account:
   call is detected as one or the other. Turn on **More accurate Hebrew** for much better
   Hebrew from [ivrit.ai](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml); English
   calls keep the regular model. Hebrew shows right to left in notes and transcripts.
+- **Your names and terms.** Teach Hed the names, products and jargon it gets wrong, in Settings >
+  Dictionary: one at a time, or a whole [list](#teach-hed-your-words). It works for transcripts,
+  summaries and dictation, in Hebrew too.
+- **Fix what was heard wrong.** In **Transcript**, type what was written and what was said, and Hed
+  fixes it in the whole transcript and the summary, and from then on in every meeting. Or edit
+  one line. During a call, a note such as "they said Hed, not head" puts the summary right.
 - **A small window during calls.** It opens over your other apps when a call starts and closes when
   the call ends: see that both sides are heard, open your notes, stop. Drag it by the dots, or
   close it with the ✕ while the recording goes on.
@@ -139,6 +145,24 @@ after five minutes without work.
 
 Prefer another one? Settings > Summary also has Ollama and LM Studio, which run on your computer,
 and Groq and OpenAI, which get your transcript and notes and need an API key.
+
+### Teach Hed your words
+
+Settings > Dictionary > **Choose a file** takes a CSV or text file, and you can also drop the file on
+that page. Each line is a term, or a mistake and its correction:
+
+```
+Kubernetes
+נועה ברקוביץ'
+whisper flow,Wispr Flow
+קוברנטיס,Kubernetes
+```
+
+Any AI chat can write one: ask it for a CSV of your team's names, products and terms, one on each
+line. A correction always applies, to whole words, and in Hebrew also after ו, ה, ב, ל, מ, ש and
+כ. A term alone is a hint to the speech model and to the AI, which helps often but not always. About the newest
+50 terms fit in that hint; the AI that writes the summary gets a few hundred. The **More accurate
+Hebrew** model takes no hints, so for Hebrew calls add corrections.
 
 ### Which calls Hed notices
 
@@ -221,6 +245,7 @@ call ┘                                                               │
 
 `src/audio.rs` captures and resamples, `src/session.rs` writes the WAVs and cuts the audio at
 pauses, `src/transcribe.rs` runs Whisper on one background thread (dictation goes first),
+`src/dictionary.rs` corrects names and terms,
 `src/drive.rs` copies transcripts to Google Drive, `src/llm.rs` asks the AI for notes, `src/local_ai.rs`
 downloads and runs the built-in one, `src/calls/` notices online meetings, `src/background/` keeps Hed running, `src/dictation.rs` handles the
 shortcut and pasting. `src/app.rs` holds the app's state and `src/app/` draws it: the main window,

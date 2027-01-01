@@ -40,7 +40,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             let samples = read_wav(Path::new(file))?;
             let language = transcribe::pick_language(&ctx, &samples, &language)?;
             eprintln!("Language: {language}");
-            for (t0, t1, text) in transcribe::run(&ctx, &samples, &language, false)? {
+            let hinted = path.file_name() != models::path(models::HEBREW).file_name();
+            let words = &settings.dictionary;
+            for (t0, t1, text) in
+                transcribe::run(&ctx, &samples, &language, false, words, hinted)?
+            {
                 println!("[{} → {}] {text}", store::fmt_ms(t0), store::fmt_ms(t1));
             }
             Ok(())
@@ -54,7 +58,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 .to_string();
             let root = dir.parent().unwrap_or(Path::new(".")).to_path_buf();
             let mut meeting = Meeting::load(&root, &id).context("reading meeting.json")?;
-            let notes = llm::enhance(&LlmConfig::from(&settings), &meeting)?;
+            let notes = llm::enhance(&LlmConfig::from(&settings), &meeting, &settings.dictionary)?;
             println!("{notes}");
             meeting.enhanced = Some(notes);
             meeting.save(&root)

@@ -8,6 +8,7 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::calls::calendar::is_code;
+use crate::dictionary::{self, Entry};
 use crate::lang::{date_time, t};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +178,19 @@ impl Meeting {
             .transcript
             .partition_point(|s| s.start_ms <= segment.start_ms);
         self.transcript.insert(at, segment);
+    }
+
+    /// Puts right a word that was heard wrong, in the transcript and the summary. Returns in how
+    /// many places.
+    pub fn correct(&mut self, entry: &Entry) -> usize {
+        let texts = self.transcript.iter_mut().map(|s| &mut s.text);
+        let mut places = 0;
+        for text in texts.chain(&mut self.enhanced) {
+            let (right, n) = dictionary::correct(text, std::slice::from_ref(entry));
+            *text = right;
+            places += n;
+        }
+        places
     }
 
     /// The transcript as plain text, one line per turn, with the microphone's copies of what
@@ -476,6 +490,18 @@ mod tests {
             speaker,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn a_word_is_put_right_in_the_transcript_and_summary() {
+        let mut m = Meeting::new();
+        m.add_segment(seg(0, Speaker::Them, "Cooper Netties is up, cooper netties is fast"));
+        m.enhanced = Some("- Move to **Cooper Netties**".into());
+        let entry = Entry::new("Kubernetes", "cooper netties").unwrap();
+        assert_eq!(m.correct(&entry), 3);
+        assert_eq!(m.transcript[0].text, "Kubernetes is up, Kubernetes is fast");
+        assert_eq!(m.enhanced.as_deref(), Some("- Move to **Kubernetes**"));
+        assert_eq!(m.correct(&entry), 0);
     }
 
     #[test]

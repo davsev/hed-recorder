@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dictionary::Entry;
 use crate::lang::Lang;
 use crate::local_ai;
 
@@ -51,6 +52,8 @@ pub struct Settings {
     pub language: String,
     /// Transcribe Hebrew with ivrit.ai's Hebrew model when it's downloaded.
     pub hebrew_model: bool,
+    /// Names and terms to get right, the newest last.
+    pub dictionary: Vec<Entry>,
     /// `local_ai::ADDRESS` for the built-in AI, or an OpenAI-compatible endpoint (Ollama,
     /// LM Studio, llama.cpp server, OpenAI, Groq…).
     pub llm_base_url: String,
@@ -94,6 +97,7 @@ impl Default for Settings {
             whisper_model: "small".into(),
             language: "auto".into(),
             hebrew_model: false,
+            dictionary: Vec::new(),
             llm_base_url: local_ai::ADDRESS.into(),
             llm_model: local_ai::Model::for_this_computer().id.into(),
             llm_api_key: String::new(),

@@ -16,6 +16,7 @@ use crate::background::{self, Ask, Tray};
 use crate::bus::{AppEvent, Bus, DictationState};
 use crate::calls::{self, Call};
 use crate::dictation;
+use crate::dictionary::{self, Entry};
 use crate::drive::{self, Account, Upload};
 use crate::lang::{self, t};
 use crate::llm::{self, LlmConfig};
@@ -92,6 +93,17 @@ pub struct HedApp {
     titles_allowed: bool,
     /// The text being typed for a new kind of call to always record.
     new_rule: String,
+    /// The word being added to the dictionary, and how it's heard.
+    new_term: String,
+    new_heard: String,
+    confirm_dictionary: bool,
+    /// A word in the open transcript that is wrong, and what was said.
+    wrong: String,
+    right: String,
+    /// Corrections made in a transcript also go into the dictionary.
+    remember_fix: bool,
+    /// The line of the open transcript being edited.
+    edit_line: Option<usize>,
     /// macOS lets Hed read the calendar.
     calendar_allowed: bool,
     /// The menu bar icon; without one, closing the window has to end Hed.
@@ -262,6 +274,13 @@ impl HedApp {
             calls_note: None,
             titles_allowed: true,
             new_rule: String::new(),
+            new_term: String::new(),
+            new_heard: String::new(),
+            confirm_dictionary: false,
+            wrong: String::new(),
+            right: String::new(),
+            remember_fix: true,
+            edit_line: None,
             calendar_allowed: calendar_allowed(),
             tray: Tray::new(),
             hidden: false,
@@ -721,6 +740,69 @@ impl HedApp {
         );
     }
 
+    fn choose_dictionary_file(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title(t("A list of names and terms", "רשימה של שמות ומונחים"))
+            .add_filter("CSV", &["csv", "txt", "tsv"])
+            .pick_file()
+        {
+            self.import_dictionary(&path);
+        }
+    }
+
+    /// Adds a file's terms to the dictionary.
+    fn import_dictionary(&mut self, path: &std::path::Path) {
+        const MOST: u64 = 2_000_000;
+        let bytes = match std::fs::metadata(path).and_then(|m| {
+            if m.len() > MOST { Ok(Vec::new()) } else { std::fs::read(path) }
+        }) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.error = Some(tr!("Couldn't read the file: {e}", "לא ניתן לקרוא את הקובץ: {e}"));
+                return;
+            }
+        };
+        // A spreadsheet or a picture isn't text.
+        let entries = if bytes.starts_with(b"PK") { Vec::new() } else { dictionary::parse(&bytes) };
+        if entries.is_empty() {
+            self.error = Some(
+                t(
+                    "No words were found in that file. It has to be a CSV or text file with one term on each line.",
+                    "לא נמצאו מילים בקובץ. צריך קובץ CSV או טקסט, עם מונח אחד בכל שורה.",
+                )
+                .into(),
+            );
+            return;
+        }
+        let words = &mut self.settings.dictionary;
+        let added = entries.into_iter().filter(|e| dictionary::add(words, e.clone())).count();
+        self.status = tr!("Words added to the dictionary: {added}", "מילים שנוספו למילון: {added}");
+        self.apply_settings();
+    }
+
+    /// Puts right a word the person says was heard wrong in this meeting.
+    fn fix_word(&mut self, id: &str) {
+        let Some(entry) = Entry::new(&self.right, &self.wrong).filter(|e| e.heard.is_some()) else {
+            return;
+        };
+        let places = self.meeting_mut(id).map_or(0, |m| m.correct(&entry));
+        if places == 0 {
+            self.status = tr!(
+                "\"{}\" isn't in this transcript as a whole word.",
+                "\"{}\" לא מופיע בתמליל הזה כמילה שלמה.",
+                self.wrong.trim()
+            );
+            return;
+        }
+        self.status = tr!("Fixed in {places} places.", "תוקן ב-{places} מקומות.");
+        self.dirty.insert(id.to_string());
+        if self.remember_fix && dictionary::add(&mut self.settings.dictionary, entry) {
+            self.apply_settings();
+        }
+        self.wrong.clear();
+        self.right.clear();
+    }
+
     /// Writes the shown meetings as two CSV files next to them and opens the folder.
     fn export_csv(&mut self, series: Option<String>) {
         let mut dir = self.root();
@@ -880,9 +962,10 @@ impl HedApp {
         self.summary_errors.remove(id);
         self.writing_notes.insert(id.to_string());
         let cfg = LlmConfig::from(&self.settings);
+        let words = self.settings.dictionary.clone();
         let bus = self.bus.clone();
         std::thread::spawn(move || {
-            let text = llm::enhance(&cfg, &m).and_then(|text| {
+            let text = llm::enhance(&cfg, &m, &words).and_then(|text| {
                 anyhow::ensure!(
                     !text.trim().is_empty(),
                     t("the AI answered with nothing", "ה-AI ענה בלי שום טקסט")
@@ -946,9 +1029,10 @@ impl HedApp {
         self.question.clear();
         self.asking.insert(id.to_string());
         let cfg = LlmConfig::from(&self.settings);
+        let words = self.settings.dictionary.clone();
         let bus = self.bus.clone();
         std::thread::spawn(move || {
-            let text = llm::answer(&cfg, &m, &question).unwrap_or_else(|e| format!("⚠ {e:#}"));
+            let text = llm::answer(&cfg, &m, &question, &words).unwrap_or_else(|e| format!("⚠ {e:#}"));
             bus.send(AppEvent::Answer {
                 meeting_id: m.id.clone(),
                 question,
@@ -984,6 +1068,7 @@ impl HedApp {
                     m.summary_due = auto && m.enhanced.is_none();
                     let old = std::mem::take(&mut m.transcript);
                     self.transcribing.insert(id.to_string(), old);
+                    self.edit_line = None;
                 }
                 self.dirty.insert(id.to_string());
             }
@@ -1109,6 +1194,9 @@ impl HedApp {
         self.tab = if summary && !recording { Tab::Summary } else { Tab::Notes };
         self.view = View::Meeting(id);
         self.question.clear();
+        self.wrong.clear();
+        self.right.clear();
+        self.edit_line = None;
         self.new_series = None;
         self.edit_notes = false;
         self.confirm_delete = None;
@@ -1248,6 +1336,7 @@ fn model_choice(settings: &Settings) -> ModelChoice {
         language: settings.language.clone(),
         hebrew_path: (settings.hebrew_model && models::is_downloaded(models::HEBREW))
             .then(|| models::path(models::HEBREW)),
+        dictionary: settings.dictionary.clone(),
     }
 }
 

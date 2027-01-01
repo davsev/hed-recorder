@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context as _, anyhow};
 use serde_json::{Value, json};
 
+use crate::dictionary::{self, Entry};
 use crate::local_ai;
 use crate::settings::Settings;
 use crate::store::Meeting;
@@ -229,8 +230,17 @@ fn language_rule(text: &str) -> &'static str {
     }
 }
 
-pub fn enhance(cfg: &LlmConfig, meeting: &Meeting) -> anyhow::Result<String> {
-    let transcript = meeting.transcript_text();
+/// The dictionary as a paragraph of a message. It goes near the end, which small models mind
+/// most, and which stays when a message is too long and its middle is cut.
+fn names(dictionary: &[Entry]) -> String {
+    let text = dictionary::for_ai(dictionary);
+    if text.is_empty() { text } else { format!("{text}\n\n") }
+}
+
+pub fn enhance(cfg: &LlmConfig, meeting: &Meeting, dictionary: &[Entry]) -> anyhow::Result<String> {
+    // Small models don't apply such a note themselves.
+    let (notes, noted) = dictionary::from_notes(&meeting.notes);
+    let transcript = dictionary::correct(&meeting.transcript_text(), &noted).0;
     anyhow::ensure!(
         !transcript.trim().is_empty() || !meeting.notes.trim().is_empty(),
         "There's nothing to write notes from yet: no transcript and no notes"
@@ -241,40 +251,51 @@ pub fn enhance(cfg: &LlmConfig, meeting: &Meeting) -> anyhow::Result<String> {
         &transcript
     });
     let user = format!(
-        "Meeting: {}\nDate: {}\n\nMy notes:\n{}\n\nTranscript:\n{}\n\nNow write the notes. {language}",
+        "Meeting: {}\nDate: {}\n\nMy notes:\n{}\n\nTranscript:\n{}\n\n{}Now write the notes. {language}",
         meeting.title,
         meeting.created.format("%Y-%m-%d %H:%M"),
-        if meeting.notes.trim().is_empty() {
+        if notes.trim().is_empty() {
             "(none)"
         } else {
-            meeting.notes.trim()
+            notes.trim()
         },
         fit(&transcript, 100_000),
+        names(dictionary),
     );
     chat(cfg, &format!("{NOTES_SYSTEM} {language}"), &user)
 }
 
-pub fn answer(cfg: &LlmConfig, meeting: &Meeting, question: &str) -> anyhow::Result<String> {
+pub fn answer(
+    cfg: &LlmConfig,
+    meeting: &Meeting,
+    question: &str,
+    dictionary: &[Entry],
+) -> anyhow::Result<String> {
     let system = "You answer questions about one meeting, using only its transcript and notes. \
 If they don't say, answer that the meeting didn't cover it. Be brief. Answer in the language \
 of the question.";
     let user = format!(
-        "Meeting: {}\n\nNotes:\n{}\n\n{}\n\nTranscript:\n{}\n\nQuestion: {question}",
+        "Meeting: {}\n\nNotes:\n{}\n\n{}\n\nTranscript:\n{}\n\n{}Question: {question}",
         meeting.title,
         meeting.notes,
         meeting.enhanced.as_deref().unwrap_or(""),
         fit(&meeting.transcript_text(), 100_000),
+        names(dictionary),
     );
     chat(cfg, system, &user)
 }
 
 /// Tidies dictated text: punctuation, filler words, false starts. Same language, same meaning.
-pub fn clean_dictation(cfg: &LlmConfig, text: &str) -> anyhow::Result<String> {
+pub fn clean_dictation(
+    cfg: &LlmConfig,
+    text: &str,
+    dictionary: &[Entry],
+) -> anyhow::Result<String> {
     let system = "Clean up dictated text. Fix punctuation and capitalisation, remove filler \
 words (um, uh, like, you know) and false starts, and apply spoken corrections (\"no wait, I \
 mean…\"). Keep the language, wording and meaning; don't answer it or add anything. Reply with \
 the cleaned text only.";
-    chat(cfg, system, text)
+    chat(cfg, &format!("{system}\n\n{}", names(dictionary)), text)
 }
 
 #[cfg(test)]

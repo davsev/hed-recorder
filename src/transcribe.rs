@@ -12,6 +12,7 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 
 use crate::audio::RATE;
 use crate::bus::{AppEvent, Bus};
+use crate::dictionary::{self, Entry};
 use crate::store::{Segment, Speaker};
 
 pub struct MeetingJob {
@@ -41,6 +42,7 @@ pub struct ModelChoice {
     pub language: String,
     /// A Hebrew model to use for audio in Hebrew, when one is set up.
     pub hebrew_path: Option<PathBuf>,
+    pub dictionary: Vec<Entry>,
 }
 
 /// After this many pieces of a meeting, its language stops being detected afresh.
@@ -222,10 +224,10 @@ impl Worker {
             && let Some(path) = &choice.hebrew_path
         {
             let ctx = ensure(&mut self.hebrew, path, &self.bus)?;
-            return run(ctx, samples, "he", dictation);
+            return run(ctx, samples, "he", dictation, &choice.dictionary, false);
         }
         let (_, main) = self.main.as_ref().ok_or_else(|| anyhow!(crate::lang::t("The speech model isn't loaded", "מודל התמלול לא נטען")))?;
-        run(main, samples, &language, dictation)
+        run(main, samples, &language, dictation, &choice.dictionary, true)
     }
 
     /// The language to transcribe in: the setting itself, or for candidates such as
@@ -361,12 +363,20 @@ fn pad(samples: &[f32]) -> std::borrow::Cow<'_, [f32]> {
     }
 }
 
-/// Runs Whisper on 16 kHz mono audio. Returns (start ms, end ms, text) for each spoken segment.
+/// Tokens of the dictionary given to Whisper, which looks at no more than 224 of earlier text.
+const HINT: usize = 200;
+
+/// Runs Whisper on 16 kHz mono audio and corrects what the dictionary knows. Returns
+/// (start ms, end ms, text) for each spoken segment. With `hinted`, the model is told the
+/// dictionary's terms first. The Hebrew model isn't: in tests on real speech it learned
+/// nothing from them and heard other words worse.
 pub fn run(
     ctx: &WhisperContext,
     samples: &[f32],
     language: &str,
     single_segment: bool,
+    dictionary: &[Entry],
+    hinted: bool,
 ) -> anyhow::Result<Vec<(u64, u64, String)>> {
     let mut state = ctx.create_state().map_err(|e| anyhow!("whisper: {e}"))?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
@@ -384,6 +394,13 @@ pub fn run(
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
+    if hinted
+        && let Some(hint) = dictionary::hint(dictionary, HINT, |text| {
+            ctx.tokenize(text, HINT + 1).map_or(HINT + 1, |t| t.len())
+        })
+    {
+        params.set_initial_prompt(&hint);
+    }
     let audio = pad(samples);
     state
         .full(params, &audio)
@@ -400,7 +417,7 @@ pub fn run(
         // Timestamps are in hundredths of a second.
         let t0 = seg.start_timestamp().max(0) as u64 * 10;
         let t1 = seg.end_timestamp().max(0) as u64 * 10;
-        out.push((t0, t1, text));
+        out.push((t0, t1, dictionary::correct(&text, dictionary).0));
     }
     Ok(out)
 }

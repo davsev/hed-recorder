@@ -8,6 +8,7 @@ mod bus;
 mod calls;
 mod cli;
 mod dictation;
+mod dictionary;
 mod drive;
 mod focus;
 mod fonts;
