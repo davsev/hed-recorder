@@ -1,6 +1,6 @@
 [package]
 name = "hed"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "A free, local-first meeting recorder and dictation app: record, transcribe on your own computer, and get clean notes."
